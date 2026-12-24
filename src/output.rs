@@ -29,3 +29,7 @@ pub fn write_text(text: &str, path: Option<&Path>) -> Result<()> {
         _ => Ok(()),
     }
 }
+
+pub fn percentage(part: i64, total: i64) -> f64 {
+    100.0 * part as f64 / total.max(1) as f64
+}

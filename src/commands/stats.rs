@@ -4,9 +4,8 @@ use std::path::Path;
 use anyhow::Result;
 
 use crate::cli::{StatsArgs, StatsFormat};
-use crate::html::percentage;
 use crate::keymap::chord_label;
-use crate::output::write_text;
+use crate::output::{percentage, write_text};
 use crate::store::{ChordCount, Scope, Store, Totals};
 use crate::table::new_table;
 

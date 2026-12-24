@@ -4,35 +4,26 @@ compile_error!("typetrace reads evdev devices and only supports Linux");
 mod aggregate;
 mod capture;
 mod cli;
+mod commands;
 mod config;
-mod daemon;
-mod doctor;
-mod html;
-mod keyboard;
 mod keymap;
-mod layout;
 mod model;
-mod monitor;
 mod output;
 mod paths;
 mod period;
 mod pidfile;
-mod report;
-mod service;
-mod stats;
 mod store;
 mod table;
 
-use std::io::IsTerminal;
 use std::process::ExitCode;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use clap::Parser;
 
-use crate::cli::{Cli, Command, ConfigCommand, ReportArgs, ServiceCommand};
+use crate::cli::{Cli, Command, ConfigCommand, ServiceCommand};
+use crate::commands::{daemon, doctor, monitor, report, service, stats};
 use crate::config::Config;
 use crate::paths::Paths;
-use crate::store::Store;
 
 fn main() -> ExitCode {
     match run(Cli::parse().command) {
@@ -58,7 +49,7 @@ fn run(command: Command) -> Result<bool> {
 
     match command {
         Command::Stats(arguments) => stats::run(&paths.database, &arguments)?,
-        Command::Report(arguments) => write_report(&paths, &load_config()?, &arguments)?,
+        Command::Report(arguments) => report::run(&paths, &load_config()?, &arguments)?,
         Command::Monitor(arguments) => monitor::run(&load_config()?, &arguments)?,
         Command::Doctor => return Ok(doctor::run(&paths, load_config())),
         Command::Daemon => daemon::run(&paths, &load_config()?)?,
@@ -74,15 +65,6 @@ fn run(command: Command) -> Result<bool> {
         }
     }
     Ok(true)
-}
-
-fn write_report(paths: &Paths, config: &Config, arguments: &ReportArgs) -> Result<()> {
-    if arguments.output.is_none() && std::io::stdout().is_terminal() {
-        bail!("the report is an HTML page; name a file with -o report.html");
-    }
-    let store = Store::open_readonly(&paths.database)?;
-    let page = report::render_page(store.as_ref(), config, &arguments.since)?;
-    output::write_text(&page, arguments.output.as_deref())
 }
 
 fn print_config(paths: &Paths, config: &Config) -> Result<()> {

@@ -1,16 +1,33 @@
-use std::collections::{BTreeMap, HashMap};
+mod html;
+mod keyboard;
 
-use anyhow::Result;
+use std::collections::{BTreeMap, HashMap};
+use std::io::IsTerminal;
+
+use anyhow::{Result, bail};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, Zoned};
 
+use crate::cli::ReportArgs;
 use crate::config::Config;
-use crate::html::{self, DayTotal, KeyCell, Report};
-use crate::keyboard::key_positions;
 use crate::keymap::{Interpreter, chord_label, key_label};
+use crate::output::write_text;
+use crate::paths::Paths;
 use crate::period::Period;
 use crate::store::{Scope, Store, Totals};
+
+use html::{DayTotal, KeyCell, Report};
+use keyboard::key_positions;
+
+pub fn run(paths: &Paths, config: &Config, arguments: &ReportArgs) -> Result<()> {
+    if arguments.output.is_none() && std::io::stdout().is_terminal() {
+        bail!("the report is an HTML page; name a file with -o report.html");
+    }
+    let store = Store::open_readonly(&paths.database)?;
+    let page = render_page(store.as_ref(), config, &arguments.since)?;
+    write_text(&page, arguments.output.as_deref())
+}
 
 /// Collects the recorded counts and renders them as an HTML page.
 ///
@@ -21,7 +38,7 @@ use crate::store::{Scope, Store, Totals};
 ///
 /// # Returns
 /// The complete HTML document.
-pub fn render_page(store: Option<&Store>, config: &Config, period: &Period) -> Result<String> {
+fn render_page(store: Option<&Store>, config: &Config, period: &Period) -> Result<String> {
     let mut report = Report {
         period: period.label.clone(),
         layout_name: "unknown".to_string(),

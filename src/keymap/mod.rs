@@ -1,3 +1,5 @@
+mod layout;
+
 use std::collections::HashSet;
 
 use anyhow::{Context, Result};
@@ -5,8 +7,9 @@ use xkbcommon::xkb;
 
 use crate::capture::{KeyAction, RawKeyEvent};
 use crate::config::CaptureConfig;
-use crate::layout::{self, Origin};
 use crate::model::{Chord, Modifiers};
+
+use layout::Origin;
 
 const EVDEV_TO_XKB_OFFSET: u32 = 8;
 

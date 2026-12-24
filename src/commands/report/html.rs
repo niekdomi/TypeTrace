@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use crate::keyboard::{BOARD_HEIGHT, BOARD_WIDTH, key_positions};
+use crate::output::percentage;
 use crate::store::Totals;
+
+use super::keyboard::{BOARD_HEIGHT, BOARD_WIDTH, key_positions};
 
 pub struct KeyCell {
     pub label: String,
@@ -35,8 +37,8 @@ const KEY_GAP: f64 = 5.0;
 const MAX_LABEL_LENGTH: usize = 7;
 const MAX_DATE_LABELS: usize = 12;
 
-const TEMPLATE: &str = include_str!("assets/report.html");
-const STYLE: &str = include_str!("assets/report.css");
+const TEMPLATE: &str = include_str!("report.html");
+const STYLE: &str = include_str!("report.css");
 
 /// Renders the report as one HTML page that loads nothing from elsewhere.
 ///
@@ -208,10 +210,6 @@ fn shortcuts_section(report: &Report) -> String {
         );
     }
     section + "</tbody>\n</table></div>\n</section>\n"
-}
-
-pub fn percentage(part: i64, total: i64) -> f64 {
-    100.0 * part as f64 / total.max(1) as f64
 }
 
 /// Picks a heatmap color on a square-root scale, as few keys get most presses.

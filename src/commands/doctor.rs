@@ -2,12 +2,13 @@ use anyhow::Result;
 
 use crate::capture::{self, DeviceInfo};
 use crate::config::Config;
-use crate::daemon;
 use crate::keymap::Interpreter;
 use crate::paths::Paths;
 use crate::pidfile;
 use crate::store::Store;
 use crate::table::new_table;
+
+use super::daemon;
 
 const UDEV_INSTRUCTIONS: &str = "
 To grant access to keyboards without running as root:
