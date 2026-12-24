@@ -9,6 +9,7 @@ use crate::config::Config;
 use crate::html::{self, DayTotal, KeyCell, Report};
 use crate::keyboard::key_positions;
 use crate::keymap::{Interpreter, chord_label, key_label};
+use crate::period::Period;
 use crate::store::{Scope, Store, Totals};
 
 /// Collects the recorded counts and renders them as an HTML page.
@@ -16,19 +17,13 @@ use crate::store::{Scope, Store, Totals};
 /// # Arguments
 /// * `store` - The database, or `None` when nothing has been recorded.
 /// * `config` - Supplies the layout used to label keys that were never pressed.
-/// * `start_seconds` - Start of the reported period, in seconds since the Unix epoch.
-/// * `period` - The reported period in words.
+/// * `period` - The period to report on.
 ///
 /// # Returns
 /// The complete HTML document.
-pub fn render_page(
-    store: Option<&Store>,
-    config: &Config,
-    start_seconds: i64,
-    period: String,
-) -> Result<String> {
+pub fn render_page(store: Option<&Store>, config: &Config, period: &Period) -> Result<String> {
     let mut report = Report {
-        period,
+        period: period.label.clone(),
         layout_name: "unknown".to_string(),
         generated_at: Zoned::now().strftime("%Y-%m-%d %H:%M").to_string(),
         key_totals: Totals::default(),
@@ -40,16 +35,16 @@ pub fn render_page(
 
     if let Some(store) = store {
         let all_keys = Scope {
-            start_seconds,
-            chords_only: false,
+            start_seconds: period.start_seconds,
+            shortcuts_only: false,
         };
         let shortcuts = Scope {
-            start_seconds,
-            chords_only: true,
+            start_seconds: period.start_seconds,
+            shortcuts_only: true,
         };
         report.key_totals = store.totals(all_keys)?;
         report.shortcut_totals = store.totals(shortcuts)?;
-        report.days = daily_totals(&store.hourly_totals(start_seconds)?);
+        report.days = daily_totals(&store.hourly_totals(period.start_seconds)?);
         report.shortcuts = store
             .most_used(shortcuts, None)?
             .iter()

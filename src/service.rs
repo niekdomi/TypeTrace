@@ -1,26 +1,22 @@
-//! Generation of user-level service units and device permission rules.
-
 use std::path::PathBuf;
+use std::process::Command;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 
-use crate::paths::Paths;
-use crate::pidfile;
-
-/// The udev rule granting the `typetrace` group read access to keyboards.
 pub const UDEV_RULE: &str = r#"# Grant the typetrace group read access to keyboard event devices.
 # Install: typetrace service udev-rule | sudo tee /etc/udev/rules.d/70-typetrace.rules
 SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_KEYBOARD}=="1", \
   RUN+="/usr/bin/setfacl -m g:typetrace:r /dev/input/%k"
 "#;
 
-/// Writes a systemd user unit that runs the daemon at login.
-pub fn install() -> Result<()> {
-    let exe = std::env::current_exe().context("locating the typetrace binary")?;
-    let dir = unit_dir()?;
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join("typetrace.service");
+const UNIT_NAME: &str = "typetrace.service";
 
+/// Installs a systemd user unit for this executable, then enables and starts it.
+///
+/// # Returns
+/// An error when the unit cannot be written or systemd refuses it.
+pub fn install() -> Result<()> {
+    let executable = std::env::current_exe().context("locating the typetrace binary")?;
     let environment = match std::env::var_os("TYPETRACE_HOME") {
         Some(home) => {
             let home = std::path::absolute(home)?;
@@ -32,47 +28,56 @@ pub fn install() -> Result<()> {
     let unit = format!(
         "[Unit]\n\
          Description=typetrace keyboard shortcut tracker\n\
-         After=graphical-session.target\n\
          \n\
          [Service]\n\
-         Type=simple\n\
          {environment}ExecStart={} daemon\n\
          Restart=on-failure\n\
          RestartSec=5\n\
          \n\
          [Install]\n\
          WantedBy=default.target\n",
-        quote_for_unit(&exe.display().to_string())
+        quote_for_unit(&executable.display().to_string())
     );
 
+    let path = unit_path()?;
+    if let Some(directory) = path.parent() {
+        std::fs::create_dir_all(directory)
+            .with_context(|| format!("creating {}", directory.display()))?;
+    }
     std::fs::write(&path, unit).with_context(|| format!("writing {}", path.display()))?;
-    println!("Wrote {}", path.display());
-    println!("Enable it with:");
-    println!("  systemctl --user daemon-reload");
-    println!("  systemctl --user enable --now typetrace.service");
+    systemctl(&["daemon-reload"])?;
+    systemctl(&["enable", UNIT_NAME])?;
+    systemctl(&["restart", UNIT_NAME])?;
+    println!("Installed and started {}", path.display());
+    println!("Run `typetrace doctor` to check that keys can be recorded.");
     Ok(())
 }
 
-/// Removes the systemd user unit.
 pub fn uninstall() -> Result<()> {
-    let path = unit_dir()?.join("typetrace.service");
-    match std::fs::remove_file(&path) {
-        Ok(()) => println!("Removed {}", path.display()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            println!("No unit installed at {}", path.display());
-        }
-        Err(err) => return Err(err).with_context(|| format!("removing {}", path.display())),
+    let path = unit_path()?;
+    if !path.exists() {
+        println!("No service installed at {}", path.display());
+        return Ok(());
     }
-    println!("Run `systemctl --user daemon-reload` to apply.");
+    systemctl(&["disable", "--now", UNIT_NAME])?;
+    std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+    systemctl(&["daemon-reload"])?;
+    println!("Stopped and removed {}", path.display());
     Ok(())
 }
 
-/// Reports whether the daemon currently holds the pid file.
-pub fn status(paths: &Paths) {
-    match pidfile::read_running(&paths.pid_file) {
-        Some(pid) => println!("typetrace daemon is running (pid {pid})"),
-        None => println!("typetrace daemon is not running"),
-    }
+fn systemctl(arguments: &[&str]) -> Result<()> {
+    let status = Command::new("systemctl")
+        .arg("--user")
+        .args(arguments)
+        .status()
+        .context("running systemctl")?;
+    ensure!(
+        status.success(),
+        "systemctl --user {} failed",
+        arguments.join(" ")
+    );
+    Ok(())
 }
 
 /// Quotes a value so systemd reads it as one literal word.
@@ -90,10 +95,12 @@ fn quote_for_unit(value: &str) -> String {
     format!("\"{escaped}\"")
 }
 
-/// Locates the systemd user unit directory.
-fn unit_dir() -> Result<PathBuf> {
-    let dirs = directories::BaseDirs::new().context("no home directory available")?;
-    Ok(dirs.config_dir().join("systemd/user"))
+fn unit_path() -> Result<PathBuf> {
+    let directories = directories::BaseDirs::new().context("no home directory available")?;
+    Ok(directories
+        .config_dir()
+        .join("systemd/user")
+        .join(UNIT_NAME))
 }
 
 #[cfg(test)]

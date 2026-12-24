@@ -42,12 +42,13 @@ const UNKNOWN_APP_ID: i64 = 0;
 
 const FROM: &str = "FROM rollup r JOIN chords c ON c.id = r.chord_id";
 
-const WHERE: &str = "WHERE r.bucket >= :start AND (NOT :chords_only OR c.mods != 0)";
+const WHERE: &str =
+    "WHERE r.bucket >= :start AND (NOT :shortcuts_only OR c.mods & :shortcut_modifiers)";
 
 #[derive(Debug, Clone, Copy)]
 pub struct Scope {
     pub start_seconds: i64,
-    pub chords_only: bool,
+    pub shortcuts_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,16 +170,16 @@ impl Store {
     /// Ranks what was pressed, busiest first.
     ///
     /// # Arguments
-    /// * `scope` - Which presses to count. Without `chords_only`, a key is
+    /// * `scope` - Which presses to count. Without `shortcuts_only`, a key is
     ///   counted once per press whatever modifiers were held.
     /// * `limit` - Maximum number of rows, or `None` for all of them.
     ///
     /// # Returns
-    /// The chords with their press counts. Without `chords_only` they carry no
+    /// The chords with their press counts. Without `shortcuts_only` they carry no
     /// modifiers.
     pub fn most_used(&self, scope: Scope, limit: Option<u32>) -> Result<Vec<ChordCount>> {
         let mut statement = self.connection.prepare(&format!(
-            "SELECT CASE WHEN :chords_only THEN c.mods ELSE 0 END AS shown_mods,
+            "SELECT CASE WHEN :shortcuts_only THEN c.mods ELSE 0 END AS shown_mods,
                     c.key_code, MAX(c.symbol), SUM(r.count) AS total
              {FROM} {WHERE}
              GROUP BY shown_mods, c.key_code
@@ -188,7 +189,8 @@ impl Store {
         let rows = statement.query_map(
             named_params! {
                 ":start": scope.start_seconds,
-                ":chords_only": scope.chords_only,
+                ":shortcuts_only": scope.shortcuts_only,
+                ":shortcut_modifiers": Modifiers::SHORTCUT.bits(),
                 ":limit": limit.map_or(-1, i64::from),
             },
             |record| {
@@ -206,12 +208,13 @@ impl Store {
         Ok(self.connection.query_row(
             &format!(
                 "SELECT COALESCE(SUM(r.count), 0),
-                        COUNT(DISTINCT CASE WHEN :chords_only THEN c.id ELSE c.key_code END)
+                        COUNT(DISTINCT CASE WHEN :shortcuts_only THEN c.id ELSE c.key_code END)
                  {FROM} {WHERE}"
             ),
             named_params! {
                 ":start": scope.start_seconds,
-                ":chords_only": scope.chords_only,
+                ":shortcuts_only": scope.shortcuts_only,
+                ":shortcut_modifiers": Modifiers::SHORTCUT.bits(),
             },
             |record| {
                 Ok(Totals {
@@ -257,11 +260,11 @@ mod tests {
 
     const KEYS: Scope = Scope {
         start_seconds: 0,
-        chords_only: false,
+        shortcuts_only: false,
     };
-    const CHORDS: Scope = Scope {
+    const SHORTCUTS: Scope = Scope {
         start_seconds: 0,
-        chords_only: true,
+        shortcuts_only: true,
     };
 
     fn row(bucket_start: i64, modifiers: Modifiers, key: char, count: u32) -> RollupRow {
@@ -324,17 +327,24 @@ mod tests {
         let mut store = store_with(&[pressed("z", 4)]);
         store.write_rollup(&[pressed("y", 3)], "ch", 0).unwrap();
 
-        let rows = store.most_used(CHORDS, None).unwrap();
+        let rows = store.most_used(SHORTCUTS, None).unwrap();
         assert_eq!(names(&rows), ["Ctrl+y"]);
         assert_eq!(rows[0].count, 7);
         assert_eq!(store.layout_name().unwrap().as_deref(), Some("ch"));
     }
 
     #[test]
-    fn chords_exclude_unmodified_keys() {
-        let store = store_with(&[row(0, Modifiers::empty(), 'j', 40), control('c', 5)]);
-        assert_eq!(names(&store.most_used(CHORDS, None).unwrap()), ["Ctrl+c"]);
-        assert_eq!(store.totals(CHORDS).unwrap().presses, 5);
+    fn shortcuts_exclude_typing() {
+        let store = store_with(&[
+            row(0, Modifiers::empty(), 'j', 30),
+            row(0, Modifiers::SHIFT, 'j', 10),
+            control('c', 5),
+        ]);
+        assert_eq!(
+            names(&store.most_used(SHORTCUTS, None).unwrap()),
+            ["Ctrl+c"]
+        );
+        assert_eq!(store.totals(SHORTCUTS).unwrap().presses, 5);
         assert_eq!(store.totals(KEYS).unwrap().presses, 45);
     }
 
@@ -350,7 +360,7 @@ mod tests {
     #[test]
     fn rows_are_ordered_by_count_and_limited() {
         let store = store_with(&[control('c', 2), control('v', 9), control('x', 1)]);
-        let rows = store.most_used(CHORDS, Some(2)).unwrap();
+        let rows = store.most_used(SHORTCUTS, Some(2)).unwrap();
         assert_eq!(names(&rows), ["Ctrl+v", "Ctrl+c"]);
     }
 

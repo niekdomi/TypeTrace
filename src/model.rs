@@ -12,6 +12,17 @@ bitflags! {
 }
 
 impl Modifiers {
+    pub const SHORTCUT: Self = Self::CTRL.union(Self::ALT).union(Self::SUPER);
+
+    /// Tells shortcuts apart from typing.
+    ///
+    /// # Returns
+    /// `true` when Ctrl, Alt or Super is held. Shift and `AltGr` alone only
+    /// select a character.
+    pub const fn is_shortcut(self) -> bool {
+        self.intersects(Self::SHORTCUT)
+    }
+
     pub fn names(self) -> Vec<&'static str> {
         [
             (Self::CTRL, "Ctrl"),
@@ -74,6 +85,14 @@ mod tests {
     fn canonical_name_orders_modifiers() {
         let chord = Chord::new(Modifiers::SHIFT | Modifiers::CTRL, 37, "k");
         assert_eq!(chord.canonical_name(), "Ctrl+Shift+k");
+    }
+
+    #[test]
+    fn shift_and_altgr_alone_are_typing() {
+        assert!(!Modifiers::empty().is_shortcut());
+        assert!(!(Modifiers::SHIFT | Modifiers::ALTGR).is_shortcut());
+        assert!((Modifiers::SHIFT | Modifiers::CTRL).is_shortcut());
+        assert!(Modifiers::SUPER.is_shortcut());
     }
 
     #[test]

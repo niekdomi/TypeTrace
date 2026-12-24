@@ -1,38 +1,55 @@
 use std::fmt::Write as _;
+use std::path::Path;
 
 use anyhow::Result;
 
-use crate::cli::{ExportArgs, ExportFormat, FilterArgs, StatsArgs};
-use crate::config::Config;
+use crate::cli::{StatsArgs, StatsFormat};
 use crate::html::percentage;
 use crate::keymap::chord_label;
 use crate::output::write_text;
-use crate::paths::Paths;
-use crate::report;
 use crate::store::{ChordCount, Scope, Store, Totals};
 use crate::table::new_table;
 
-pub fn print_table(paths: &Paths, arguments: &StatsArgs) -> Result<()> {
-    let filters = &arguments.filters;
-    let scope = scope(filters);
-    let (rows, totals) = match Store::open_readonly(&paths.database)? {
-        Some(store) => (
-            store.most_used(scope, Some(arguments.limit))?,
-            store.totals(scope)?,
-        ),
+const DEFAULT_TABLE_ROWS: u32 = 20;
+
+/// Prints the most used shortcuts or keys.
+///
+/// # Arguments
+/// * `database` - Location of the database, which may not exist yet.
+/// * `arguments` - What to count and how to print it.
+///
+/// # Returns
+/// An error when the database cannot be read or printing fails.
+pub fn run(database: &Path, arguments: &StatsArgs) -> Result<()> {
+    let scope = Scope {
+        start_seconds: arguments.since.start_seconds,
+        shortcuts_only: !arguments.keys,
+    };
+    let limit = match arguments.format {
+        StatsFormat::Table => arguments.limit.or(Some(DEFAULT_TABLE_ROWS)),
+        StatsFormat::Json | StatsFormat::Csv => arguments.limit,
+    };
+    let (rows, totals) = match Store::open_readonly(database)? {
+        Some(store) => (store.most_used(scope, limit)?, store.totals(scope)?),
         None => (Vec::new(), Totals::default()),
     };
-    if rows.is_empty() {
-        println!("Nothing recorded, {}.", filters.since.label);
-        return Ok(());
-    }
 
-    let (heading, plural) = if filters.chords {
-        ("Shortcut", "shortcuts")
-    } else {
-        ("Key", "keys")
+    let noun = if arguments.keys { "key" } else { "shortcut" };
+    let period = &arguments.since.label;
+    let text = match arguments.format {
+        StatsFormat::Table if rows.is_empty() => format!("No {noun}s recorded ({period}).\n"),
+        StatsFormat::Table => to_table(&rows, totals, noun, period),
+        StatsFormat::Json => to_json(&rows, noun)?,
+        StatsFormat::Csv => to_csv(&rows, noun),
     };
-    let mut table = new_table(&["#", heading, "Count", "Share"]);
+    if arguments.format != StatsFormat::Table {
+        eprintln!("{} {noun}s ({period})", rows.len());
+    }
+    write_text(&text, None)
+}
+
+fn to_table(rows: &[ChordCount], totals: Totals, noun: &str, period: &str) -> String {
+    let mut table = new_table(&["#", noun, "count", "share"]);
     for (index, row) in rows.iter().enumerate() {
         table.add_row([
             (index + 1).to_string(),
@@ -41,51 +58,22 @@ pub fn print_table(paths: &Paths, arguments: &StatsArgs) -> Result<()> {
             format!("{:.1}%", percentage(row.count, totals.presses)),
         ]);
     }
-    println!("{table}");
-    println!(
-        "{} presses across {} {plural}, {}.",
-        totals.presses, totals.distinct, filters.since.label
-    );
-    Ok(())
+    format!(
+        "{table}\n{} presses, {} different {noun}s ({period})\n",
+        totals.presses, totals.distinct
+    )
 }
 
-pub fn export(paths: &Paths, config: &Config, arguments: &ExportArgs) -> Result<()> {
-    let scope = scope(&arguments.filters);
-    let store = Store::open_readonly(&paths.database)?;
-    let rows = match &store {
-        Some(store) => store.most_used(scope, arguments.limit)?,
-        None => Vec::new(),
-    };
-    let text = match arguments.format {
-        ExportFormat::Json => to_json(&rows)?,
-        ExportFormat::Csv => to_csv(&rows),
-        ExportFormat::Html => {
-            let period = arguments.filters.since.label.clone();
-            report::render_page(store.as_ref(), config, scope.start_seconds, period)?
-        }
-    };
-    write_text(&text, arguments.output.as_deref())
-}
-
-const fn scope(filters: &FilterArgs) -> Scope {
-    Scope {
-        start_seconds: filters.since.start_seconds,
-        chords_only: filters.chords,
-    }
-}
-
-fn to_json(rows: &[ChordCount]) -> Result<String> {
+fn to_json(rows: &[ChordCount], noun: &str) -> Result<String> {
     let records: Vec<_> = rows
         .iter()
-        .map(
-            |row| serde_json::json!({ "shortcut": row.chord.canonical_name(), "count": row.count }),
-        )
+        .map(|row| serde_json::json!({ noun: row.chord.canonical_name(), "count": row.count }))
         .collect();
     Ok(serde_json::to_string_pretty(&records)? + "\n")
 }
 
-fn to_csv(rows: &[ChordCount]) -> String {
-    let mut text = String::from("shortcut,count\n");
+fn to_csv(rows: &[ChordCount], noun: &str) -> String {
+    let mut text = format!("{noun},count\n");
     for row in rows {
         let _ = writeln!(text, "{},{}", row.chord.canonical_name(), row.count);
     }
@@ -106,12 +94,16 @@ mod tests {
 
     #[test]
     fn csv_uses_keysym_names_so_fields_need_no_quoting() {
-        assert_eq!(to_csv(&rows()), "shortcut,count\nCtrl+comma,4\n");
+        assert_eq!(
+            to_csv(&rows(), "shortcut"),
+            "shortcut,count\nCtrl+comma,4\n"
+        );
     }
 
     #[test]
     fn json_is_an_array_of_objects() {
-        let value: serde_json::Value = serde_json::from_str(&to_json(&rows()).unwrap()).unwrap();
+        let text = to_json(&rows(), "shortcut").unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value[0]["shortcut"], "Ctrl+comma");
         assert_eq!(value[0]["count"], 4);
     }

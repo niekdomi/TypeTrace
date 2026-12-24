@@ -139,7 +139,9 @@ fn check_keyboards(devices: &Result<Vec<DeviceInfo>>) -> Status {
 
 fn check_daemon(paths: &Paths) -> Status {
     let Some(pid) = pidfile::read_running(&paths.pid_file) else {
-        return Status::Warning("not running".to_string());
+        return Status::Warning(
+            "not running; start it with `typetrace service install`".to_string(),
+        );
     };
     match last_activity(paths) {
         Ok(Some(recorded_at)) => Status::Healthy(format!(

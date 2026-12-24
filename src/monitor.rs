@@ -62,11 +62,11 @@ pub fn run(config: &Config, arguments: &MonitorArgs) -> Result<()> {
             }
         };
         let interpretation = interpreter.interpret(&event);
-        let is_combination = interpretation
+        let is_shortcut = interpretation
             .chord
             .as_ref()
-            .is_some_and(|chord| !chord.modifiers.is_empty());
-        if arguments.chords && !is_combination {
+            .is_some_and(|chord| chord.modifiers.is_shortcut());
+        if arguments.shortcuts && !is_shortcut {
             continue;
         }
         let device_name = device_names.get(&event.device_id).map(String::as_str);

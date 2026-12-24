@@ -17,15 +17,21 @@ impl FromStr for Period {
     /// Parses how far back to look, counted from now.
     ///
     /// # Arguments
-    /// * `text` - A duration such as `7d`, `12h` or `30m`.
+    /// * `text` - A duration such as `7d`, `12h` or `30m`, or `all`.
     ///
     /// # Returns
     /// The period, starting with the hourly bucket that contains its first
     /// moment.
     fn from_str(text: &str) -> Result<Self> {
+        if text == "all" {
+            return Ok(Self {
+                label: "all time".to_string(),
+                start_seconds: 0,
+            });
+        }
         let span = text
             .parse::<Span>()
-            .context("expected a duration such as 7d, 12h or 30m")?
+            .context("expected `all` or a duration such as 7d, 12h or 30m")?
             .abs();
         let start = Zoned::now()
             .checked_sub(span)
@@ -59,6 +65,11 @@ mod tests {
     fn the_label_repeats_the_duration() {
         assert_eq!("7d".parse::<Period>().unwrap().label, "last 7d");
         assert_eq!("7d ago".parse::<Period>().unwrap().label, "last 7d");
+    }
+
+    #[test]
+    fn all_covers_everything() {
+        assert_eq!("all".parse::<Period>().unwrap().start_seconds, 0);
     }
 
     #[test]
