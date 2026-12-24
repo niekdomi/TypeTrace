@@ -27,7 +27,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Install system libraries
         run: sudo apt-get update && sudo apt-get install -y libudev-dev libxkbcommon-dev
@@ -50,7 +50,7 @@ jobs:
         run: tar -czf ${{ matrix.asset }} -C target/${{ matrix.target }}/release typetrace
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
           path: ${{ matrix.asset }}
@@ -62,16 +62,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
 
       - name: Create and publish release
-        uses: release-drafter/release-drafter@v6
+        uses: release-drafter/release-drafter@v8
         id: release-drafter
         with:
           config-name: release-drafter.yaml
@@ -79,15 +79,11 @@ jobs:
           latest: true
           tag: ${{ github.ref_name }}
           name: ${{ github.ref_name }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Upload binaries to release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.release-drafter.outputs.tag_name }}
           files: artifacts/*
           draft: false
           prerelease: false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

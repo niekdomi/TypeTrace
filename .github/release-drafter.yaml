@@ -32,7 +32,7 @@ categories:
       - "test"
 
 category-template: "### $TITLE"
-change-template: "- $TITLE by @$AUTHOR (#$NUMBER)"
+change-template: "- $CHANGE_TITLE by $CHANGE_AUTHORS ($CHANGE_REFERENCE)"
 change-title-escapes: '\<*_&'
 
 replacers:
