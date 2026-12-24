@@ -1,58 +1,57 @@
-//! In-memory rollup of chords into time buckets before they hit the database.
-
 use std::collections::HashMap;
 use std::time::SystemTime;
 
 use crate::model::Chord;
 
-/// One aggregated row ready to be written to storage.
+const BUCKET_SECONDS: i64 = 3600;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RollupRow {
-    pub bucket: i64,
+    pub bucket_start: i64,
     pub chord: Chord,
-    pub app: Option<String>,
     pub count: u32,
 }
 
-/// Counts chords per (bucket, chord, app) until they are drained.
+#[derive(Default)]
 pub struct Aggregator {
-    bucket_secs: i64,
-    counts: HashMap<(i64, Chord, Option<String>), u32>,
+    counts: HashMap<(i64, Chord), u32>,
 }
 
 impl Aggregator {
-    /// Creates an aggregator that rounds timestamps down to `bucket_secs`.
-    pub fn new(bucket_secs: i64) -> Self {
-        Self {
-            bucket_secs: bucket_secs.max(1),
-            counts: HashMap::new(),
-        }
+    pub fn record(&mut self, chord: Chord, pressed_at: SystemTime) {
+        let pressed_at_seconds =
+            jiff::Timestamp::try_from(pressed_at).map_or(0, jiff::Timestamp::as_second);
+        *self
+            .counts
+            .entry((bucket_start(pressed_at_seconds), chord))
+            .or_insert(0) += 1;
     }
 
-    /// Adds one occurrence of `chord` observed at `at`.
-    pub fn record(&mut self, chord: Chord, app: Option<String>, at: SystemTime) {
-        let bucket = self.bucket_for(at);
-        *self.counts.entry((bucket, chord, app)).or_insert(0) += 1;
-    }
-
-    /// Removes and returns every buffered row.
+    /// Empties the buffer.
+    ///
+    /// # Returns
+    /// One row per distinct bucket and chord recorded since the last call.
     pub fn drain(&mut self) -> Vec<RollupRow> {
         self.counts
             .drain()
-            .map(|((bucket, chord, app), count)| RollupRow {
-                bucket,
+            .map(|((bucket_start, chord), count)| RollupRow {
+                bucket_start,
                 chord,
-                app,
                 count,
             })
             .collect()
     }
+}
 
-    /// Rounds a timestamp down to the start of its bucket.
-    fn bucket_for(&self, at: SystemTime) -> i64 {
-        let secs = jiff::Timestamp::try_from(at).map_or(0, jiff::Timestamp::as_second);
-        secs - secs.rem_euclid(self.bucket_secs)
-    }
+/// Finds the hourly bucket a moment belongs to.
+///
+/// # Arguments
+/// * `epoch_seconds` - The moment, in seconds since the Unix epoch.
+///
+/// # Returns
+/// The start of its bucket, in seconds since the Unix epoch.
+pub const fn bucket_start(epoch_seconds: i64) -> i64 {
+    epoch_seconds - epoch_seconds.rem_euclid(BUCKET_SECONDS)
 }
 
 #[cfg(test)]
@@ -60,48 +59,40 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use super::*;
-    use crate::model::{KeyId, Modifiers};
+    use crate::model::Modifiers;
 
-    fn at(secs: u64) -> SystemTime {
-        UNIX_EPOCH + Duration::from_secs(secs)
+    fn at(epoch_seconds: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(epoch_seconds)
     }
 
-    fn copy() -> Chord {
-        Chord::new(Modifiers::CTRL, KeyId(46), "c")
+    fn copy_chord() -> Chord {
+        Chord::new(Modifiers::CTRL, 46, "c")
     }
 
     #[test]
     fn repeated_chords_collapse_into_one_row() {
-        let mut agg = Aggregator::new(3600);
-        agg.record(copy(), None, at(100));
-        agg.record(copy(), None, at(200));
-        let rows = agg.drain();
+        let mut aggregator = Aggregator::default();
+        aggregator.record(copy_chord(), at(100));
+        aggregator.record(copy_chord(), at(200));
+        let rows = aggregator.drain();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].count, 2);
-        assert_eq!(rows[0].bucket, 0);
+        assert_eq!(rows[0].bucket_start, 0);
     }
 
     #[test]
     fn different_buckets_stay_separate() {
-        let mut agg = Aggregator::new(3600);
-        agg.record(copy(), None, at(100));
-        agg.record(copy(), None, at(7300));
-        assert_eq!(agg.drain().len(), 2);
-    }
-
-    #[test]
-    fn different_apps_stay_separate() {
-        let mut agg = Aggregator::new(3600);
-        agg.record(copy(), Some("firefox".into()), at(0));
-        agg.record(copy(), Some("kitty".into()), at(0));
-        assert_eq!(agg.drain().len(), 2);
+        let mut aggregator = Aggregator::default();
+        aggregator.record(copy_chord(), at(100));
+        aggregator.record(copy_chord(), at(7300));
+        assert_eq!(aggregator.drain().len(), 2);
     }
 
     #[test]
     fn draining_empties_the_buffer() {
-        let mut agg = Aggregator::new(3600);
-        agg.record(copy(), None, at(0));
-        assert_eq!(agg.drain().len(), 1);
-        assert!(agg.drain().is_empty());
+        let mut aggregator = Aggregator::default();
+        aggregator.record(copy_chord(), at(0));
+        assert_eq!(aggregator.drain().len(), 1);
+        assert!(aggregator.drain().is_empty());
     }
 }

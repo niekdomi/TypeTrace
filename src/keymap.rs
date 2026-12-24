@@ -1,8 +1,3 @@
-//! Translation of hardware scancodes into modifier-aware chords.
-//!
-//! Scancodes carry no layout information, so an xkb state machine is driven
-//! from the raw press and release stream to recover modifiers and symbols.
-
 use std::collections::HashSet;
 
 use anyhow::{Context, Result};
@@ -11,10 +6,9 @@ use xkbcommon::xkb;
 use crate::capture::{KeyAction, RawKeyEvent};
 use crate::config::CaptureConfig;
 use crate::layout::{self, Origin};
-use crate::model::{Chord, KeyId, Modifiers};
+use crate::model::{Chord, Modifiers};
 
-/// Offset between Linux evdev scancodes and xkb keycodes.
-const EVDEV_OFFSET: u32 = 8;
+const EVDEV_TO_XKB_OFFSET: u32 = 8;
 
 const MODIFIER_KEYSYMS: &[u32] = &[
     xkb::keysyms::KEY_Shift_L,
@@ -36,64 +30,70 @@ const MODIFIER_KEYSYMS: &[u32] = &[
     xkb::keysyms::KEY_ISO_Level5_Shift,
 ];
 
-/// Converts an xkb keysym name into a short label suitable for a key cap.
+/// Shortens a keysym name to what is printed on a key cap.
 ///
-/// Printable keys resolve to the character the layout actually produces; the
-/// rest fall back to a conventional abbreviation.
-pub fn display_label(name: &str) -> String {
-    let short = match name {
-        "Escape" => Some("Esc"),
-        "BackSpace" => Some("\u{232b}"),
-        "Return" | "KP_Enter" => Some("\u{23ce}"),
-        "Caps_Lock" => Some("Caps"),
-        "Shift_L" | "Shift_R" => Some("Shift"),
-        "Control_L" | "Control_R" => Some("Ctrl"),
-        "Alt_L" | "Alt_R" => Some("Alt"),
-        "Super_L" | "Super_R" => Some("Super"),
-        "ISO_Level3_Shift" => Some("AltGr"),
-        "Num_Lock" => Some("Num"),
-        "space" => Some("space"),
-        _ => None,
+/// # Arguments
+/// * `keysym_name` - An xkb keysym name, such as `bracketleft` or `Return`.
+///
+/// # Returns
+/// The character the key types, a common abbreviation, or the unchanged name
+/// when neither exists.
+pub fn key_label(keysym_name: &str) -> String {
+    let abbreviation = match keysym_name {
+        "Escape" => "Esc",
+        "BackSpace" => "\u{232b}",
+        "Return" | "KP_Enter" => "\u{23ce}",
+        "Caps_Lock" => "Caps",
+        "Shift_L" | "Shift_R" => "Shift",
+        "Control_L" | "Control_R" => "Ctrl",
+        "Alt_L" | "Alt_R" => "Alt",
+        "Super_L" | "Super_R" => "Super",
+        "ISO_Level3_Shift" => "AltGr",
+        "Num_Lock" => "Num",
+        "space" => "space",
+        _ => {
+            let keysym = xkb::keysym_from_name(keysym_name, xkb::KEYSYM_NO_FLAGS);
+            let text = xkb::keysym_to_utf8(keysym);
+            let text = text.trim_end_matches('\0');
+            return if text.is_empty() || text.chars().any(char::is_control) {
+                keysym_name.to_string()
+            } else {
+                text.to_string()
+            };
+        }
     };
-    if let Some(short) = short {
-        return short.to_string();
-    }
-
-    let sym = xkb::keysym_from_name(name, xkb::KEYSYM_NO_FLAGS);
-    let text = xkb::keysym_to_utf8(sym);
-    let text = text.trim_end_matches('\0');
-    if !text.is_empty() && !text.chars().any(char::is_control) {
-        return text.to_string();
-    }
-    name.to_string()
+    abbreviation.to_string()
 }
 
-/// How a single event was interpreted, for diagnostics.
+pub fn chord_label(chord: &Chord) -> String {
+    chord.modifiers.join_with(&key_label(&chord.keysym_name))
+}
+
 #[derive(Debug, Clone)]
 pub struct Interpretation {
-    /// The keysym the current modifier state maps this key to.
-    pub keysym: String,
-    /// The unshifted keysym used as the chord's stable label.
-    pub base_symbol: String,
-    /// Modifiers effective at the moment the key was pressed.
-    pub mods: Modifiers,
-    /// The chord produced, if any.
+    pub keysym_name: String,
+    pub unshifted_keysym_name: String,
+    pub modifiers: Modifiers,
     pub chord: Option<Chord>,
-    /// Whether this event corrected a key the state machine had missed.
-    pub resynced: bool,
+    pub recovered_press: bool,
 }
 
-/// Turns a stream of raw key events into chords using the active layout.
 pub struct Interpreter {
     keymap: xkb::Keymap,
     state: xkb::State,
     origin: Origin,
-    /// Keys currently down, per keyboard, since every keyboard feeds one state.
-    held: HashSet<(u64, u16)>,
+    held_keys: HashSet<(u64, u16)>,
 }
 
 impl Interpreter {
-    /// Detects the layout, compiles it and prepares an empty modifier state.
+    /// Prepares an interpreter for the user's keyboard layout.
+    ///
+    /// # Arguments
+    /// * `config` - Capture settings; a layout named here overrides detection.
+    ///
+    /// # Returns
+    /// An interpreter with no keys held, or an error when xkb does not know the
+    /// layout.
     pub fn new(config: &CaptureConfig) -> Result<Self> {
         let detected = layout::resolve(config);
         let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
@@ -121,11 +121,10 @@ impl Interpreter {
             keymap,
             state,
             origin: detected.origin,
-            held: HashSet::new(),
+            held_keys: HashSet::new(),
         })
     }
 
-    /// Describes the layout currently in use.
     pub fn layout_name(&self) -> String {
         match self.keymap.num_layouts() {
             0 => "unknown".to_string(),
@@ -133,112 +132,136 @@ impl Interpreter {
         }
     }
 
-    /// The unshifted label for a scancode, whatever is currently held.
-    pub fn label_for(&self, code: u16) -> String {
-        let keycode = xkb::Keycode::new(u32::from(code) + EVDEV_OFFSET);
-        let fallback = self.state.key_get_one_sym(keycode);
-        self.symbol_for(keycode, fallback)
-    }
-
-    /// Where the active layout was discovered.
     pub const fn origin(&self) -> &Origin {
         &self.origin
     }
 
-    /// Feeds one event, returning a chord when a non-modifier key was pressed.
-    pub fn feed(&mut self, event: &RawKeyEvent) -> Option<Chord> {
-        self.inspect(event).chord
+    /// Names a key as if no modifier were held.
+    ///
+    /// # Arguments
+    /// * `key_code` - The key's Linux evdev scancode.
+    ///
+    /// # Returns
+    /// The xkb keysym name, such as `bracketleft`.
+    pub fn unshifted_keysym_name(&self, key_code: u16) -> String {
+        let xkb_key = xkb_keycode(key_code);
+        let layout = self.state.key_get_layout(xkb_key);
+        let keysym = self
+            .keymap
+            .key_get_syms_by_level(xkb_key, layout, 0)
+            .first()
+            .copied()
+            .unwrap_or_else(|| self.state.key_get_one_sym(xkb_key));
+        xkb::keysym_get_name(keysym)
     }
 
-    /// Feeds one event and reports every step of its interpretation.
+    /// Applies one key event to the modifier state.
     ///
-    /// This is the same path [`Interpreter::feed`] takes, so diagnostics can
-    /// never disagree with what the daemon records.
-    pub fn inspect(&mut self, event: &RawKeyEvent) -> Interpretation {
-        let keycode = xkb::Keycode::new(u32::from(event.code) + EVDEV_OFFSET);
-        let sym = self.state.key_get_one_sym(keycode);
-        let base_symbol = self.symbol_for(keycode, sym);
-        let mods = self.active_modifiers();
-        let is_modifier = MODIFIER_KEYSYMS.contains(&sym.raw());
+    /// # Arguments
+    /// * `event` - The next event, in the order it was read.
+    ///
+    /// # Returns
+    /// The chord completed by a key press, or `None` for releases and repeats.
+    pub fn feed(&mut self, event: &RawKeyEvent) -> Option<Chord> {
+        self.interpret(event).chord
+    }
 
-        let mut resynced = false;
-        let chord = match event.action {
-            KeyAction::Repeat => {
-                resynced = self.press(keycode, event);
-                None
-            }
-            KeyAction::Release => {
-                if self.held.remove(&(event.device, event.code)) && !self.is_held(event.code) {
-                    self.state.update_key(keycode, xkb::KeyDirection::Up);
-                }
-                None
-            }
+    /// Applies one key event like [`Interpreter::feed`], keeping the details.
+    ///
+    /// # Arguments
+    /// * `event` - The next event, in the order it was read.
+    ///
+    /// # Returns
+    /// The chord together with the state it was derived from.
+    pub fn interpret(&mut self, event: &RawKeyEvent) -> Interpretation {
+        let xkb_key = xkb_keycode(event.key_code);
+        let keysym = self.state.key_get_one_sym(xkb_key);
+        let unshifted_keysym_name = self.unshifted_keysym_name(event.key_code);
+        let modifiers = self.active_modifiers();
+
+        let mut chord = None;
+        let mut recovered_press = false;
+        match event.action {
             KeyAction::Press => {
-                let held = if is_modifier {
+                let chord_modifiers = if MODIFIER_KEYSYMS.contains(&keysym.raw()) {
                     Modifiers::empty()
                 } else {
-                    mods
+                    modifiers
                 };
-                let chord = Some(Chord::new(held, KeyId(event.code), base_symbol.clone()));
-                self.press(keycode, event);
-                chord
+                chord = Some(Chord::new(
+                    chord_modifiers,
+                    event.key_code,
+                    unshifted_keysym_name.clone(),
+                ));
+                self.hold_key(event.device_id, event.key_code);
             }
-        };
+            KeyAction::Repeat => {
+                recovered_press = self.hold_key(event.device_id, event.key_code);
+            }
+            KeyAction::Release => self.release_key(event.device_id, event.key_code),
+        }
 
         Interpretation {
-            keysym: xkb::keysym_get_name(sym),
-            base_symbol,
-            mods,
+            keysym_name: xkb::keysym_get_name(keysym),
+            unshifted_keysym_name,
+            modifiers,
             chord,
-            resynced,
+            recovered_press,
         }
     }
 
-    /// Marks a key as held, returning true when the state machine had missed it.
+    /// Marks a key as held on one keyboard.
     ///
-    /// A repeat proves the key is still down, so it recovers presses that
-    /// happened before this device was attached.
-    fn press(&mut self, keycode: xkb::Keycode, event: &RawKeyEvent) -> bool {
-        let already_down = self.is_held(event.code);
-        if !self.held.insert((event.device, event.code)) {
-            return false;
+    /// # Arguments
+    /// * `device_id` - Keyboard the key belongs to.
+    /// * `key_code` - The key's Linux evdev scancode.
+    ///
+    /// # Returns
+    /// `true` when that keyboard was not already holding the key.
+    fn hold_key(&mut self, device_id: u64, key_code: u16) -> bool {
+        let held_before = self.is_held(key_code);
+        let newly_held = self.held_keys.insert((device_id, key_code));
+        if newly_held && !held_before {
+            self.state
+                .update_key(xkb_keycode(key_code), xkb::KeyDirection::Down);
         }
-        if !already_down {
-            self.state.update_key(keycode, xkb::KeyDirection::Down);
-        }
-        true
+        newly_held
     }
 
-    /// Whether any keyboard is holding the key with this scancode.
-    fn is_held(&self, code: u16) -> bool {
-        self.held.iter().any(|&(_, held)| held == code)
+    fn release_key(&mut self, device_id: u64, key_code: u16) {
+        let was_held = self.held_keys.remove(&(device_id, key_code));
+        if was_held && !self.is_held(key_code) {
+            self.state
+                .update_key(xkb_keycode(key_code), xkb::KeyDirection::Up);
+        }
     }
 
-    /// Reads the effective modifier set from the xkb state.
+    fn is_held(&self, key_code: u16) -> bool {
+        self.held_keys
+            .iter()
+            .any(|&(_, held_key_code)| held_key_code == key_code)
+    }
+
     fn active_modifiers(&self) -> Modifiers {
-        let mut mods = Modifiers::empty();
-        let effective = xkb::STATE_MODS_EFFECTIVE;
-        for (name, flag) in [
+        [
             (xkb::MOD_NAME_CTRL, Modifiers::CTRL),
             (xkb::MOD_NAME_ALT, Modifiers::ALT),
             (xkb::MOD_NAME_SHIFT, Modifiers::SHIFT),
             (xkb::MOD_NAME_LOGO, Modifiers::SUPER),
             (xkb::MOD_NAME_ISO_LEVEL3_SHIFT, Modifiers::ALTGR),
-        ] {
-            if self.state.mod_name_is_active(name, effective) {
-                mods |= flag;
-            }
-        }
-        mods
+        ]
+        .into_iter()
+        .filter(|(name, _)| {
+            self.state
+                .mod_name_is_active(name, xkb::STATE_MODS_EFFECTIVE)
+        })
+        .map(|(_, modifier)| modifier)
+        .collect()
     }
+}
 
-    /// Names the key by its unshifted symbol so chords stay stable across levels.
-    fn symbol_for(&self, keycode: xkb::Keycode, fallback: xkb::Keysym) -> String {
-        let layout = self.state.key_get_layout(keycode);
-        let base = self.keymap.key_get_syms_by_level(keycode, layout, 0);
-        let sym = base.first().copied().unwrap_or(fallback);
-        xkb::keysym_get_name(sym)
-    }
+fn xkb_keycode(key_code: u16) -> xkb::Keycode {
+    xkb::Keycode::new(u32::from(key_code) + EVDEV_TO_XKB_OFFSET)
 }
 
 #[cfg(test)]
@@ -247,21 +270,21 @@ mod tests {
 
     use super::*;
 
-    fn press(code: u16) -> RawKeyEvent {
+    fn press(key_code: u16) -> RawKeyEvent {
         RawKeyEvent {
-            device: 0,
-            code,
+            device_id: 0,
+            key_code,
             action: KeyAction::Press,
-            at: SystemTime::now(),
+            pressed_at: SystemTime::now(),
         }
     }
 
-    fn release(code: u16) -> RawKeyEvent {
+    fn release(key_code: u16) -> RawKeyEvent {
         RawKeyEvent {
-            device: 0,
-            code,
+            device_id: 0,
+            key_code,
             action: KeyAction::Release,
-            at: SystemTime::now(),
+            pressed_at: SystemTime::now(),
         }
     }
 
@@ -284,59 +307,61 @@ mod tests {
 
     #[test]
     fn modifier_presses_are_recorded_as_their_own_key() {
-        let mut interp = us_interpreter();
-        let chord = interp
+        let mut interpreter = us_interpreter();
+        let chord = interpreter
             .feed(&press(KEY_LEFTCTRL))
             .expect("modifier recorded");
-        assert_eq!(chord.canonical(), "Control_L");
-        assert_eq!(chord.mods, Modifiers::empty());
+        assert_eq!(chord.canonical_name(), "Control_L");
+        assert_eq!(chord.modifiers, Modifiers::empty());
     }
 
     #[test]
     fn a_modifier_pressed_while_another_is_held_records_no_modifiers() {
-        let mut interp = us_interpreter();
-        interp.feed(&press(KEY_LEFTCTRL));
-        let chord = interp
+        let mut interpreter = us_interpreter();
+        interpreter.feed(&press(KEY_LEFTCTRL));
+        let chord = interpreter
             .feed(&press(KEY_LEFTSHIFT))
             .expect("modifier recorded");
-        assert_eq!(chord.mods, Modifiers::empty());
+        assert_eq!(chord.modifiers, Modifiers::empty());
     }
 
     #[test]
     fn shift_and_the_key_it_modifies_are_separate_rows() {
-        let mut interp = us_interpreter();
-        let shift = interp.feed(&press(KEY_LEFTSHIFT)).expect("shift recorded");
-        let letter = interp.feed(&press(KEY_C)).expect("letter recorded");
-        assert_eq!(shift.canonical(), "Shift_L");
-        assert_eq!(letter.canonical(), "Shift+c");
-        assert_eq!(letter.key, KeyId(KEY_C));
+        let mut interpreter = us_interpreter();
+        let shift = interpreter
+            .feed(&press(KEY_LEFTSHIFT))
+            .expect("shift recorded");
+        let letter = interpreter.feed(&press(KEY_C)).expect("letter recorded");
+        assert_eq!(shift.canonical_name(), "Shift_L");
+        assert_eq!(letter.canonical_name(), "Shift+c");
+        assert_eq!(letter.key_code, KEY_C);
     }
 
     #[test]
     fn held_modifier_is_reflected_in_the_chord() {
-        let mut interp = us_interpreter();
-        interp.feed(&press(KEY_LEFTCTRL));
-        let chord = interp.feed(&press(KEY_C)).expect("chord emitted");
-        assert_eq!(chord.mods, Modifiers::CTRL);
-        assert_eq!(chord.canonical(), "Ctrl+c");
+        let mut interpreter = us_interpreter();
+        interpreter.feed(&press(KEY_LEFTCTRL));
+        let chord = interpreter.feed(&press(KEY_C)).expect("chord emitted");
+        assert_eq!(chord.modifiers, Modifiers::CTRL);
+        assert_eq!(chord.canonical_name(), "Ctrl+c");
     }
 
     #[test]
     fn releasing_a_modifier_clears_it() {
-        let mut interp = us_interpreter();
-        interp.feed(&press(KEY_LEFTCTRL));
-        interp.feed(&release(KEY_LEFTCTRL));
-        let chord = interp.feed(&press(KEY_C)).expect("chord emitted");
-        assert_eq!(chord.mods, Modifiers::empty());
+        let mut interpreter = us_interpreter();
+        interpreter.feed(&press(KEY_LEFTCTRL));
+        interpreter.feed(&release(KEY_LEFTCTRL));
+        let chord = interpreter.feed(&press(KEY_C)).expect("chord emitted");
+        assert_eq!(chord.modifiers, Modifiers::empty());
     }
 
     #[test]
     fn shift_does_not_change_the_symbol() {
-        let mut interp = us_interpreter();
-        interp.feed(&press(KEY_LEFTCTRL));
-        interp.feed(&press(KEY_LEFTSHIFT));
-        let chord = interp.feed(&press(KEY_C)).expect("chord emitted");
-        assert_eq!(chord.canonical(), "Ctrl+Shift+c");
+        let mut interpreter = us_interpreter();
+        interpreter.feed(&press(KEY_LEFTCTRL));
+        interpreter.feed(&press(KEY_LEFTSHIFT));
+        let chord = interpreter.feed(&press(KEY_C)).expect("chord emitted");
+        assert_eq!(chord.canonical_name(), "Ctrl+Shift+c");
     }
 
     #[test]
@@ -346,83 +371,96 @@ mod tests {
         let mut us_layout = interpreter_for("us", None);
         us_layout.feed(&press(KEY_LEFTCTRL));
         let chord = us_layout.feed(&press(KEY_Y)).expect("chord emitted");
-        assert_eq!(chord.canonical(), "Ctrl+y");
-        assert_eq!(chord.key, KeyId(KEY_Y));
+        assert_eq!(chord.canonical_name(), "Ctrl+y");
+        assert_eq!(chord.key_code, KEY_Y);
 
         let mut swiss_layout = interpreter_for("ch", Some("de_nodeadkeys"));
         swiss_layout.feed(&press(KEY_LEFTCTRL));
         let chord = swiss_layout.feed(&press(KEY_Y)).expect("chord emitted");
-        assert_eq!(chord.canonical(), "Ctrl+z");
-        assert_eq!(chord.key, KeyId(KEY_Y));
+        assert_eq!(chord.canonical_name(), "Ctrl+z");
+        assert_eq!(chord.key_code, KEY_Y);
     }
 
     #[test]
     fn repeats_never_produce_a_chord() {
-        let mut interp = us_interpreter();
+        let mut interpreter = us_interpreter();
         let repeat = RawKeyEvent {
             action: KeyAction::Repeat,
             ..press(KEY_C)
         };
-        assert!(interp.feed(&repeat).is_none());
+        assert!(interpreter.feed(&repeat).is_none());
     }
 
-    fn repeat_of(code: u16) -> RawKeyEvent {
+    fn repeat_of(key_code: u16) -> RawKeyEvent {
         RawKeyEvent {
             action: KeyAction::Repeat,
-            ..press(code)
+            ..press(key_code)
         }
     }
 
     #[test]
     fn an_unmatched_release_cannot_leave_a_modifier_stuck() {
-        let mut interp = us_interpreter();
-        interp.feed(&release(KEY_LEFTCTRL));
-        interp.feed(&release(KEY_LEFTCTRL));
-        let chord = interp.feed(&press(KEY_C)).expect("chord emitted");
-        assert_eq!(chord.mods, Modifiers::empty());
+        let mut interpreter = us_interpreter();
+        interpreter.feed(&release(KEY_LEFTCTRL));
+        interpreter.feed(&release(KEY_LEFTCTRL));
+        let chord = interpreter.feed(&press(KEY_C)).expect("chord emitted");
+        assert_eq!(chord.modifiers, Modifiers::empty());
     }
 
     #[test]
     fn a_repeat_recovers_a_modifier_whose_press_was_missed() {
-        let mut interp = us_interpreter();
-        let seen = interp.inspect(&repeat_of(KEY_LEFTSHIFT));
-        assert!(seen.resynced);
+        let mut interpreter = us_interpreter();
+        let seen = interpreter.interpret(&repeat_of(KEY_LEFTSHIFT));
+        assert!(seen.recovered_press);
 
-        let chord = interp.feed(&press(KEY_C)).expect("chord emitted");
-        assert_eq!(chord.mods, Modifiers::SHIFT);
+        let chord = interpreter.feed(&press(KEY_C)).expect("chord emitted");
+        assert_eq!(chord.modifiers, Modifiers::SHIFT);
     }
 
     #[test]
     fn a_recovered_modifier_still_releases_normally() {
-        let mut interp = us_interpreter();
-        interp.feed(&repeat_of(KEY_LEFTSHIFT));
-        interp.feed(&release(KEY_LEFTSHIFT));
-        let chord = interp.feed(&press(KEY_C)).expect("chord emitted");
-        assert_eq!(chord.mods, Modifiers::empty());
+        let mut interpreter = us_interpreter();
+        interpreter.feed(&repeat_of(KEY_LEFTSHIFT));
+        interpreter.feed(&release(KEY_LEFTSHIFT));
+        let chord = interpreter.feed(&press(KEY_C)).expect("chord emitted");
+        assert_eq!(chord.modifiers, Modifiers::empty());
     }
 
     #[test]
     fn a_modifier_stays_held_while_another_keyboard_holds_it() {
-        let on = |device, event: RawKeyEvent| RawKeyEvent { device, ..event };
-        let mut interp = us_interpreter();
-        interp.feed(&on(1, press(KEY_LEFTSHIFT)));
-        interp.feed(&on(2, press(KEY_LEFTSHIFT)));
-        interp.feed(&on(2, release(KEY_LEFTSHIFT)));
-        let chord = interp.feed(&on(1, press(KEY_C))).expect("chord emitted");
-        assert_eq!(chord.mods, Modifiers::SHIFT);
+        let on = |device_id, event: RawKeyEvent| RawKeyEvent { device_id, ..event };
+        let mut interpreter = us_interpreter();
+        interpreter.feed(&on(1, press(KEY_LEFTSHIFT)));
+        interpreter.feed(&on(2, press(KEY_LEFTSHIFT)));
+        interpreter.feed(&on(2, release(KEY_LEFTSHIFT)));
+        let chord = interpreter
+            .feed(&on(1, press(KEY_C)))
+            .expect("chord emitted");
+        assert_eq!(chord.modifiers, Modifiers::SHIFT);
 
-        interp.feed(&on(1, release(KEY_LEFTSHIFT)));
-        let chord = interp.feed(&on(1, press(KEY_C))).expect("chord emitted");
-        assert_eq!(chord.mods, Modifiers::empty());
+        interpreter.feed(&on(1, release(KEY_LEFTSHIFT)));
+        let chord = interpreter
+            .feed(&on(1, press(KEY_C)))
+            .expect("chord emitted");
+        assert_eq!(chord.modifiers, Modifiers::empty());
     }
 
     #[test]
     fn a_duplicate_press_is_not_counted_twice() {
-        let mut interp = us_interpreter();
-        interp.feed(&press(KEY_LEFTCTRL));
-        interp.feed(&press(KEY_LEFTCTRL));
-        interp.feed(&release(KEY_LEFTCTRL));
-        let chord = interp.feed(&press(KEY_C)).expect("chord emitted");
-        assert_eq!(chord.mods, Modifiers::empty());
+        let mut interpreter = us_interpreter();
+        interpreter.feed(&press(KEY_LEFTCTRL));
+        interpreter.feed(&press(KEY_LEFTCTRL));
+        interpreter.feed(&release(KEY_LEFTCTRL));
+        let chord = interpreter.feed(&press(KEY_C)).expect("chord emitted");
+        assert_eq!(chord.modifiers, Modifiers::empty());
+    }
+
+    #[test]
+    fn labels_show_what_a_key_types() {
+        assert_eq!(key_label("bracketleft"), "[");
+        assert_eq!(key_label("Control_L"), "Ctrl");
+        assert_eq!(key_label("F5"), "F5");
+        let chord = Chord::new(Modifiers::CTRL, 26, "bracketleft");
+        assert_eq!(chord_label(&chord), "Ctrl+[");
     }
 }

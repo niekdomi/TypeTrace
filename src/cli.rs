@@ -1,5 +1,3 @@
-//! Command-line surface.
-
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -12,10 +10,6 @@ pub struct Cli {
     #[arg(long, global = true, env = "TYPETRACE_CONFIG")]
     pub config: Option<PathBuf>,
 
-    /// Increase log verbosity.
-    #[arg(short, long, global = true, action = clap::ArgAction::Count)]
-    pub verbose: u8,
-
     #[command(subcommand)]
     pub command: Command,
 }
@@ -24,9 +18,6 @@ pub struct Cli {
 pub enum Command {
     /// Run the capture loop in the foreground.
     Daemon,
-
-    /// List keyboards and show which ones are being read.
-    Devices,
 
     /// Diagnose permissions, layout and service setup.
     Doctor,
@@ -50,7 +41,6 @@ pub enum Command {
     Config(ConfigCommand),
 }
 
-/// Arguments for the live interpretation view.
 #[derive(Debug, Args, Clone)]
 pub struct MonitorArgs {
     /// Only show events that produce a chord.
@@ -58,23 +48,17 @@ pub struct MonitorArgs {
     pub chords: bool,
 }
 
-/// Window and application filters shared by every reporting command.
 #[derive(Debug, Args, Clone)]
 pub struct FilterArgs {
     /// Reporting window, as a friendly duration such as `7d` or `12h`.
     #[arg(long, default_value = "7d")]
     pub since: String,
 
-    /// Restrict the report to applications matching this substring.
-    #[arg(long)]
-    pub app: Option<String>,
-
     /// Combine held modifiers into the key they modify, and show only those.
     #[arg(long)]
     pub chords: bool,
 }
 
-/// Arguments for the on-screen reports.
 #[derive(Debug, Args, Clone)]
 pub struct StatsArgs {
     #[command(flatten)]
@@ -85,7 +69,6 @@ pub struct StatsArgs {
     pub limit: u32,
 }
 
-/// Arguments for `typetrace export`.
 #[derive(Debug, Args, Clone)]
 pub struct ExportArgs {
     /// Output format.
@@ -104,19 +87,12 @@ pub struct ExportArgs {
     pub output: Option<PathBuf>,
 }
 
-/// Output formats understood by `typetrace export`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ExportFormat {
     /// A JSON array of objects.
     Json,
-    /// One JSON object per line, for streaming into jq or a data pipeline.
-    Jsonl,
     /// Comma-separated values with a header row.
     Csv,
-    /// Tab-separated values, for awk and cut.
-    Tsv,
-    /// A Markdown table, for pasting into notes or an issue.
-    Markdown,
     /// A self-contained HTML report with a keyboard heatmap.
     Html,
 }
@@ -193,8 +169,6 @@ mod tests {
             "csv",
             "--since",
             "30d",
-            "--app",
-            "code",
             "-o",
             "out.csv",
         ]);
@@ -203,7 +177,6 @@ mod tests {
         };
         assert_eq!(opts.format, ExportFormat::Csv);
         assert_eq!(opts.filters.since, "30d");
-        assert_eq!(opts.filters.app.as_deref(), Some("code"));
         assert_eq!(
             opts.output.as_deref(),
             Some(std::path::Path::new("out.csv"))

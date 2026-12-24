@@ -1,11 +1,6 @@
-//! Layout-independent representation of keys, modifiers and chords.
-
-use std::fmt;
-
 use bitflags::bitflags;
 
 bitflags! {
-    /// Modifier keys that were effective when a chord completed.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
     pub struct Modifiers: u8 {
         const CTRL = 1 << 0;
@@ -17,63 +12,57 @@ bitflags! {
 }
 
 impl Modifiers {
-    /// Modifier names in canonical display order.
     pub fn names(self) -> Vec<&'static str> {
-        let mut out = Vec::new();
-        for (flag, name) in [
+        [
             (Self::CTRL, "Ctrl"),
             (Self::ALT, "Alt"),
             (Self::ALTGR, "AltGr"),
             (Self::SHIFT, "Shift"),
             (Self::SUPER, "Super"),
-        ] {
-            if self.contains(flag) {
-                out.push(name);
-            }
-        }
-        out
-    }
-}
-
-impl fmt::Display for Modifiers {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.names().join("+"))
-    }
-}
-
-/// A physical key, identified by its Linux evdev scancode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct KeyId(pub u16);
-
-/// A completed key combination: held modifiers plus the key that triggered it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Chord {
-    pub mods: Modifiers,
-    pub key: KeyId,
-    pub symbol: String,
-}
-
-impl Chord {
-    /// Builds a chord from its parts.
-    pub fn new(mods: Modifiers, key: KeyId, symbol: impl Into<String>) -> Self {
-        Self {
-            mods,
-            key,
-            symbol: symbol.into(),
-        }
+        ]
+        .into_iter()
+        .filter(|(modifier, _)| self.contains(*modifier))
+        .map(|(_, name)| name)
+        .collect()
     }
 
-    /// Stable human-readable name such as `Ctrl+Shift+k`.
-    pub fn canonical(&self) -> String {
-        let mut parts = self.mods.names();
-        parts.push(&self.symbol);
+    /// Builds the name of a key combination.
+    ///
+    /// # Arguments
+    /// * `key_name` - Name of the key pressed while these modifiers were held.
+    ///
+    /// # Returns
+    /// The modifiers and the key joined by `+`, such as `Ctrl+Shift+k`, or only
+    /// the key name when no modifier is held.
+    pub fn join_with(self, key_name: &str) -> String {
+        let mut parts = self.names();
+        parts.push(key_name);
         parts.join("+")
     }
 }
 
-impl fmt::Display for Chord {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.canonical())
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Chord {
+    pub modifiers: Modifiers,
+    pub key_code: u16,
+    pub keysym_name: String,
+}
+
+impl Chord {
+    pub fn new(modifiers: Modifiers, key_code: u16, keysym_name: impl Into<String>) -> Self {
+        Self {
+            modifiers,
+            key_code,
+            keysym_name: keysym_name.into(),
+        }
+    }
+
+    /// Names the chord by its xkb keysym, which is unique per key.
+    ///
+    /// # Returns
+    /// A name such as `Ctrl+bracketleft`.
+    pub fn canonical_name(&self) -> String {
+        self.modifiers.join_with(&self.keysym_name)
     }
 }
 
@@ -82,16 +71,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn canonical_orders_modifiers() {
-        let chord = Chord::new(Modifiers::SHIFT | Modifiers::CTRL, KeyId(37), "k");
-        assert_eq!(chord.canonical(), "Ctrl+Shift+k");
+    fn canonical_name_orders_modifiers() {
+        let chord = Chord::new(Modifiers::SHIFT | Modifiers::CTRL, 37, "k");
+        assert_eq!(chord.canonical_name(), "Ctrl+Shift+k");
     }
 
     #[test]
-    fn canonical_without_modifiers_is_the_symbol() {
-        assert_eq!(
-            Chord::new(Modifiers::empty(), KeyId(28), "Return").canonical(),
-            "Return"
-        );
+    fn canonical_name_without_modifiers_is_the_keysym() {
+        let chord = Chord::new(Modifiers::empty(), 28, "Return");
+        assert_eq!(chord.canonical_name(), "Return");
     }
 }

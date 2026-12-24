@@ -73,16 +73,16 @@ impl ReaderSet {
             .name(format!("typetrace-kbd-{}", device.id))
             .spawn(move || {
                 while !deregister(&running, &info, &flag, &read_device(&info, &sink, &flag)) {}
-                tracing::info!(device = %info.name, "stopped reading keyboard");
+                eprintln!("stopped reading {}", info.name);
             });
 
         match spawned {
             Ok(_) => {
-                tracing::info!(device = %device.name, node = %device.node.display(), "reading keyboard");
+                eprintln!("reading {} at {}", device.name, device.node.display());
                 Some(stop)
             }
             Err(err) => {
-                tracing::error!(device = %device.name, %err, "failed to spawn reader thread");
+                eprintln!("error: starting a reader for {}: {err}", device.name);
                 None
             }
         }
@@ -113,7 +113,7 @@ fn read_device(info: &DeviceInfo, sink: &Sender<RawKeyEvent>, stop: &AtomicBool)
     let mut device = match Device::open(&info.node) {
         Ok(device) => device,
         Err(err) => {
-            tracing::error!(device = %info.name, %err, "cannot open keyboard");
+            eprintln!("error: opening {}: {err}", info.name);
             return Exit::Ended;
         }
     };
@@ -122,7 +122,7 @@ fn read_device(info: &DeviceInfo, sink: &Sender<RawKeyEvent>, stop: &AtomicBool)
         let events = match device.fetch_events() {
             Ok(events) => events,
             Err(err) => {
-                tracing::info!(device = %info.name, %err, "keyboard stream ended");
+                eprintln!("lost {}: {err}", info.name);
                 return Exit::Ended;
             }
         };
@@ -138,10 +138,10 @@ fn read_device(info: &DeviceInfo, sink: &Sender<RawKeyEvent>, stop: &AtomicBool)
                 continue;
             };
             let raw = RawKeyEvent {
-                device: info.id,
-                code: code.0,
+                device_id: info.id,
+                key_code: code.0,
                 action,
-                at: event.timestamp(),
+                pressed_at: event.timestamp(),
             };
             if sink.send(raw).is_err() {
                 return Exit::Ended;

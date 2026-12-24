@@ -5,21 +5,24 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
     <meta name="generator" content="typetrace" />
-    <title>{{title}}</title>
+    <title>typetrace: {{period}}</title>
     <style>
       {{style}}
     </style>
   </head>
   <body>
     <div class="page">
-      <header class="page__header">{{header}}</header>
+      <header>
+        <h1 class="title">Keyboard activity</h1>
+        <p class="subtitle">{{period}} · {{layout}} layout</p>
+      </header>
       <main class="page__main">{{content}}</main>
-      <footer class="page__footer">{{footer}}</footer>
+      <footer class="page__footer">
+        <p>
+          Generated {{generated}} by typetrace. Counts are aggregated per hour;
+          keystroke order is never recorded.
+        </p>
+      </footer>
     </div>
-    <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
-    <script>
-      // oxfmt-ignore
-      {{script}}
-    </script>
   </body>
 </html>

@@ -1,7 +1,5 @@
 //! Enumeration and hotplug tracking of keyboard input nodes via udev.
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -13,13 +11,6 @@ use crate::config::DeviceSelection;
 
 /// How often the udev monitor socket is drained for hotplug events.
 const HOTPLUG_POLL_INTERVAL: Duration = Duration::from_secs(1);
-
-/// Derives a stable identifier for a device node.
-pub fn device_id(node: &Path) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    node.hash(&mut hasher);
-    hasher.finish()
-}
 
 /// Lists every keyboard udev reports, marking readability and selection.
 pub fn discover(selection: &DeviceSelection) -> Result<Vec<DeviceInfo>> {
@@ -33,7 +24,7 @@ pub fn discover(selection: &DeviceSelection) -> Result<Vec<DeviceInfo>> {
         .scan_devices()
         .context("scanning input devices")?
     {
-        let Some(node) = device.devnode() else {
+        let (Some(node), Some(device_id)) = (device.devnode(), device.devnum()) else {
             continue;
         };
         if !node.to_string_lossy().contains("/event") {
@@ -46,7 +37,7 @@ pub fn discover(selection: &DeviceSelection) -> Result<Vec<DeviceInfo>> {
         {
             continue;
         }
-        let Some(info) = inspect(node, device.syspath()) else {
+        let Some(info) = inspect(device_id, node, device.syspath()) else {
             continue;
         };
         found.push(info);
@@ -58,9 +49,8 @@ pub fn discover(selection: &DeviceSelection) -> Result<Vec<DeviceInfo>> {
 }
 
 /// Opens a node far enough to confirm it is a typing keyboard.
-fn inspect(node: &Path, syspath: &Path) -> Option<DeviceInfo> {
+fn inspect(id: u64, node: &Path, syspath: &Path) -> Option<DeviceInfo> {
     let is_virtual = syspath.to_string_lossy().contains("/devices/virtual/");
-    let id = device_id(node);
 
     match evdev::Device::open(node) {
         Ok(device) => {
@@ -147,7 +137,7 @@ pub fn watch_hotplug(
         if changes > 0 {
             match discover(selection) {
                 Ok(devices) => on_change(devices),
-                Err(err) => tracing::warn!(%err, "rescanning keyboards failed"),
+                Err(err) => eprintln!("warning: rescanning keyboards failed: {err:#}"),
             }
         }
         std::thread::sleep(HOTPLUG_POLL_INTERVAL);

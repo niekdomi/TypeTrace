@@ -27,10 +27,10 @@ pub enum KeyAction {
 /// A single untranslated key transition from one keyboard.
 #[derive(Debug, Clone)]
 pub struct RawKeyEvent {
-    pub device: u64,
-    pub code: u16,
+    pub device_id: u64,
+    pub key_code: u16,
     pub action: KeyAction,
-    pub at: SystemTime,
+    pub pressed_at: SystemTime,
 }
 
 /// A keyboard udev reports, whether or not it is usable.
@@ -58,7 +58,7 @@ pub fn run(selection: &DeviceSelection, sink: Sender<RawKeyEvent>) -> Result<()>
     let readers = reader::ReaderSet::new(sink);
     readers.sync(&discover(selection).context("enumerating keyboards")?);
     if readers.is_empty() {
-        tracing::warn!("no readable keyboards found; run `typetrace doctor` for help");
+        eprintln!("warning: no readable keyboards found; run `typetrace doctor` for help");
     }
     devices::watch_hotplug(selection, |devices| readers.sync(&devices))
 }

@@ -1,9 +1,4 @@
-//! Diagnostics for the setup problems that stop capture from working.
-
-use std::fmt::Write as _;
-
 use anyhow::Result;
-use comfy_table::{Cell, ContentArrangement, Table, presets};
 
 use crate::capture::{self, DeviceInfo};
 use crate::config::Config;
@@ -11,217 +6,153 @@ use crate::daemon;
 use crate::keymap::Interpreter;
 use crate::paths::Paths;
 use crate::pidfile;
-use crate::store::{Scope, Store};
+use crate::store::Store;
+use crate::table::new_table;
 
-/// Outcome of a single diagnostic check.
+const UDEV_INSTRUCTIONS: &str = "
+To grant access to keyboards without running as root:
+  typetrace service udev-rule | sudo tee /etc/udev/rules.d/70-typetrace.rules
+  sudo groupadd -f typetrace && sudo usermod -aG typetrace $USER
+  sudo udevadm control --reload-rules && sudo udevadm trigger
+Then log out and back in.";
+
 enum Status {
-    Ok(String),
-    Warn(String),
-    Fail(String),
+    Healthy(String),
+    Warning(String),
+    Failure(String),
 }
 
-impl Status {
-    const fn marker(&self) -> &'static str {
-        match self {
-            Self::Ok(_) => "ok",
-            Self::Warn(_) => "warn",
-            Self::Fail(_) => "FAIL",
-        }
-    }
-
-    fn detail(&self) -> &str {
-        match self {
-            Self::Ok(d) | Self::Warn(d) | Self::Fail(d) => d,
-        }
-    }
-}
-
-/// Runs every check and prints a report, returning false when capture cannot work.
+/// Prints whether the layout, the daemon and the keyboards are set up.
+///
+/// # Arguments
+/// * `paths` - Where the daemon keeps its files.
+/// * `config` - The settings the daemon would run with.
+///
+/// # Returns
+/// `false` when a problem prevents keys from being recorded.
 pub fn run(paths: &Paths, config: &Config) -> bool {
-    let checks = vec![
-        ("config file", check_config(paths)),
-        ("data directory", check_data_dir(paths)),
-        ("keyboard layout", check_layout(config)),
-        ("recording policy", check_policy(config)),
-        ("keyboards visible", check_devices_visible(config)),
-        ("keyboard access", check_device_access(config)),
+    let devices = capture::discover(&config.capture.devices);
+    let keyboards = check_keyboards(&devices);
+    let access_denied = matches!(keyboards, Status::Failure(_));
+
+    let checks = [
+        ("layout", check_layout(config)),
         ("daemon", check_daemon(paths)),
-        ("database", check_database(paths)),
+        ("keyboards", keyboards),
     ];
+    let healthy = !checks
+        .iter()
+        .any(|(_, status)| matches!(status, Status::Failure(_)));
 
-    let mut table = Table::new();
-    table.load_style(presets::UTF8_HORIZONTAL_ONLY);
-    table.set_content_arrangement(ContentArrangement::Dynamic);
-    table.set_header(vec![Cell::new(""), Cell::new("Check"), Cell::new("Detail")]);
-
-    let mut healthy = true;
-    for (name, status) in &checks {
-        if matches!(status, Status::Fail(_)) {
-            healthy = false;
-        }
-        table.add_row(vec![
-            Cell::new(status.marker()),
-            Cell::new(name),
-            Cell::new(status.detail()),
-        ]);
+    let mut check_table = new_table(&["", "Check", "Detail"]);
+    for (name, status) in checks {
+        let (marker, detail) = match status {
+            Status::Healthy(detail) => ("ok", detail),
+            Status::Warning(detail) => ("warn", detail),
+            Status::Failure(detail) => ("FAIL", detail),
+        };
+        check_table.add_row([marker, name, &detail]);
     }
-    println!("{table}");
+    println!("{check_table}");
 
-    if !healthy {
-        println!();
-        println!("To grant access to keyboards without running as root:");
-        println!("  typetrace service udev-rule | sudo tee /etc/udev/rules.d/70-typetrace.rules");
-        println!("  sudo groupadd -f typetrace && sudo usermod -aG typetrace $USER");
-        println!("  sudo udevadm control --reload-rules && sudo udevadm trigger");
+    if let Ok(devices) = &devices
+        && !devices.is_empty()
+    {
+        print_devices(devices);
     }
-
+    if access_denied {
+        println!("{UDEV_INSTRUCTIONS}");
+    }
     healthy
 }
 
-fn check_config(paths: &Paths) -> Status {
-    if paths.config_file.exists() {
-        Status::Ok(paths.config_file.display().to_string())
-    } else {
-        Status::Warn(format!("{} (using defaults)", paths.config_file.display()))
+fn print_devices(devices: &[DeviceInfo]) {
+    let mut device_table = new_table(&["Keyboard", "Node", "Kind", "Access", "Tracked"]);
+    for device in devices {
+        device_table.add_row([
+            device.name.clone(),
+            device.node.display().to_string(),
+            if device.is_virtual {
+                "virtual"
+            } else {
+                "physical"
+            }
+            .to_string(),
+            if device.readable {
+                "readable"
+            } else {
+                "denied"
+            }
+            .to_string(),
+            if device.selected { "yes" } else { "no" }.to_string(),
+        ]);
     }
-}
-
-fn check_data_dir(paths: &Paths) -> Status {
-    match paths.ensure_data_dir() {
-        Ok(()) => Status::Ok(paths.data_dir.display().to_string()),
-        Err(err) => Status::Fail(format!("{}: {err}", paths.data_dir.display())),
-    }
+    println!("{device_table}");
 }
 
 fn check_layout(config: &Config) -> Status {
     match Interpreter::new(&config.capture) {
         Ok(interpreter) => {
-            let detail = format!(
-                "{} — from {}",
-                interpreter.layout_name(),
-                interpreter.origin().describe()
-            );
-            if interpreter.origin().is_detected() {
-                Status::Ok(detail)
+            let origin = interpreter.origin();
+            let detail = format!("{}, from {}", interpreter.layout_name(), origin.describe());
+            if origin.is_detected() {
+                Status::Healthy(detail)
             } else {
-                Status::Warn(format!("{detail}; set capture.layout if this is wrong"))
+                Status::Warning(format!("{detail}; set capture.layout if this is wrong"))
             }
         }
-        Err(err) => Status::Fail(err.to_string()),
+        Err(error) => Status::Failure(format!("{error:#}")),
     }
 }
 
-fn check_policy(config: &Config) -> Status {
-    let privacy = &config.privacy;
-    let mut detail = match privacy.min_modifiers {
-        0 => "every key press is counted, including modifier keys".to_string(),
-        n => format!(
-            "only presses with at least {n} modifier(s); plain keys are discarded (set privacy.min_modifiers = 0 to count them)"
-        ),
+fn check_keyboards(devices: &Result<Vec<DeviceInfo>>) -> Status {
+    let devices = match devices {
+        Ok(devices) => devices,
+        Err(error) => return Status::Failure(format!("{error:#}")),
     };
-    if !privacy.ignored_apps.is_empty() {
-        let _ = write!(detail, ", {} app(s) ignored", privacy.ignored_apps.len());
-    }
-    Status::Ok(detail)
-}
+    let selected_count = devices.iter().filter(|device| device.selected).count();
+    let readable_count = devices.iter().filter(|device| device.wanted()).count();
+    let detail = format!("{readable_count} of {selected_count} selected keyboards readable");
 
-fn check_devices_visible(config: &Config) -> Status {
-    match devices(config) {
-        Err(err) => Status::Fail(err.to_string()),
-        Ok(devices) if devices.is_empty() => {
-            Status::Fail("no keyboards reported by udev".to_string())
-        }
-        Ok(devices) => Status::Ok(format!("{} keyboard(s) found", devices.len())),
+    if devices.is_empty() {
+        Status::Failure("none reported by udev".to_string())
+    } else if selected_count == 0 {
+        Status::Failure("none match capture.devices".to_string())
+    } else if readable_count == 0 {
+        Status::Failure(detail)
+    } else if readable_count < selected_count {
+        Status::Warning(detail)
+    } else {
+        Status::Healthy(detail)
     }
-}
-
-fn check_device_access(config: &Config) -> Status {
-    let Ok(devices) = devices(config) else {
-        return Status::Fail("could not enumerate keyboards".to_string());
-    };
-    let selected: Vec<_> = devices.iter().filter(|d| d.selected).collect();
-    let readable = selected.iter().filter(|d| d.readable).count();
-
-    if selected.is_empty() {
-        return Status::Fail("no keyboards matched capture.devices".to_string());
-    }
-    if readable == 0 {
-        return Status::Fail(format!(
-            "{} selected keyboard(s), none readable; add yourself to a group with read access to /dev/input/event*",
-            selected.len()
-        ));
-    }
-    if readable < selected.len() {
-        return Status::Warn(format!(
-            "{readable} of {} selected keyboards readable",
-            selected.len()
-        ));
-    }
-    Status::Ok(format!("{readable} selected keyboard(s) readable"))
 }
 
 fn check_daemon(paths: &Paths) -> Status {
-    pidfile::read_running(&paths.pid_file).map_or_else(
-        || Status::Warn("not running; start it with `typetrace daemon`".to_string()),
-        |pid| Status::Ok(format!("running with pid {pid}{}", last_activity(paths))),
-    )
-}
-
-/// Describes how long ago the daemon last recorded a shortcut.
-fn last_activity(paths: &Paths) -> String {
-    let Ok(store) = Store::open_readonly(&paths.database) else {
-        return String::new();
+    let Some(pid) = pidfile::read_running(&paths.pid_file) else {
+        return Status::Warning("not running".to_string());
     };
-    match store.last_activity() {
-        Ok(Some(at)) => format!(", last shortcut {}", ago(daemon::now_secs() - at)),
-        _ => String::new(),
+    match last_activity(paths) {
+        Ok(Some(recorded_at)) => Status::Healthy(format!(
+            "running with pid {pid}, last write {}",
+            format_age(daemon::now_seconds() - recorded_at)
+        )),
+        Ok(None) => Status::Healthy(format!("running with pid {pid}, nothing recorded yet")),
+        Err(error) => Status::Failure(format!("{error:#}")),
     }
 }
 
-/// Formats a whole-second age as a compact human-readable duration.
-fn ago(seconds: i64) -> String {
-    match seconds {
-        s if s < 0 => "just now".to_string(),
-        s if s < 60 => format!("{s}s ago"),
-        s if s < 3600 => format!("{}m ago", s / 60),
-        s if s < 86_400 => format!("{}h ago", s / 3600),
-        s => format!("{}d ago", s / 86_400),
-    }
+fn last_activity(paths: &Paths) -> Result<Option<i64>> {
+    Store::open_readonly(&paths.database)?.map_or(Ok(None), |store| store.last_activity())
 }
 
-fn check_database(paths: &Paths) -> Status {
-    if !paths.database.exists() {
-        return Status::Warn("not created yet; it appears on the first flush".to_string());
+fn format_age(age_seconds: i64) -> String {
+    match age_seconds {
+        ..0 => "just now".to_string(),
+        0..60 => format!("{age_seconds}s ago"),
+        60..3600 => format!("{}m ago", age_seconds / 60),
+        3600..86_400 => format!("{}h ago", age_seconds / 3600),
+        86_400.. => format!("{}d ago", age_seconds / 86_400),
     }
-    let store = match Store::open_readonly(&paths.database) {
-        Ok(store) => store,
-        Err(err) => return Status::Fail(err.to_string()),
-    };
-    let everything = Scope {
-        since: 0,
-        app: None,
-        chords: false,
-    };
-    match store.summary(&everything) {
-        Ok(summary) => {
-            let layout = store.get_meta("layout").ok().flatten().unwrap_or_default();
-            Status::Ok(format!(
-                "{} presses recorded across {} keys{}",
-                summary.total,
-                summary.distinct,
-                if layout.is_empty() {
-                    String::new()
-                } else {
-                    format!(", layout {layout}")
-                }
-            ))
-        }
-        Err(err) => Status::Fail(err.to_string()),
-    }
-}
-
-fn devices(config: &Config) -> Result<Vec<DeviceInfo>> {
-    capture::discover(&config.capture.devices)
 }
 
 #[cfg(test)]
@@ -230,9 +161,9 @@ mod tests {
 
     #[test]
     fn ages_render_in_the_largest_fitting_unit() {
-        assert_eq!(ago(5), "5s ago");
-        assert_eq!(ago(125), "2m ago");
-        assert_eq!(ago(7_300), "2h ago");
-        assert_eq!(ago(200_000), "2d ago");
+        assert_eq!(format_age(5), "5s ago");
+        assert_eq!(format_age(125), "2m ago");
+        assert_eq!(format_age(7_300), "2h ago");
+        assert_eq!(format_age(200_000), "2d ago");
     }
 }
