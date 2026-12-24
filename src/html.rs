@@ -145,7 +145,7 @@ fn keyboard_section(report: &Report) -> String {
     }
     let _ = writeln!(
         section,
-        "</span> {} presses per key, square-root scale</p>\n</section>",
+        "</span> {} presses per key</p>\n</section>",
         group_digits(highest_count)
     );
     section

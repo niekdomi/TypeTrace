@@ -15,13 +15,13 @@ bitflags = "2.13.2"
 clap = { version = "4.6.7", features = ["derive", "env"] }
 comfy-table = "8.0.0"
 directories = "6.0.0"
+evdev = "0.13.2"
 jiff = "0.2.37"
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
-toml = "1.1.6"
-evdev = "0.13.2"
 signal-hook = "0.4.4"
+toml = "1.1.6"
 udev = "0.9.3"
 xkbcommon = "0.9.0"
 
