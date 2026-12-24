@@ -33,6 +33,12 @@ pub struct RawKeyEvent {
     pub pressed_at: SystemTime,
 }
 
+#[derive(Debug, Clone)]
+pub enum CaptureEvent {
+    Key(RawKeyEvent),
+    Detached { device_id: u64 },
+}
+
 /// A keyboard udev reports, whether or not it is usable.
 #[derive(Debug, Clone)]
 pub struct DeviceInfo {
@@ -54,8 +60,8 @@ impl DeviceInfo {
 /// Streams key events from the selected keyboards into `sink`, following hotplug.
 ///
 /// Only returns on failure: a closed sink ends the readers, not this loop.
-pub fn run(selection: &DeviceSelection, sink: Sender<RawKeyEvent>) -> Result<()> {
-    let readers = reader::ReaderSet::new(sink);
+pub fn run(selection: &DeviceSelection, event_sender: Sender<CaptureEvent>) -> Result<()> {
+    let readers = reader::ReaderSet::new(event_sender);
     readers.sync(&discover(selection).context("enumerating keyboards")?);
     if readers.is_empty() {
         eprintln!("warning: no readable keyboards found; run `typetrace doctor` for help");

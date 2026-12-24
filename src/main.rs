@@ -15,6 +15,7 @@ mod model;
 mod monitor;
 mod output;
 mod paths;
+mod period;
 mod pidfile;
 mod report;
 mod service;
@@ -45,18 +46,18 @@ fn dispatch(cli: &Cli) -> Result<std::process::ExitCode> {
     if let Some(path) = &cli.config {
         paths.config_file.clone_from(path);
     }
-    let config = Config::load(&paths.config_file)?;
+    let load_config = || Config::load(&paths.config_file);
 
     match &cli.command {
-        Command::Daemon => daemon::run(&paths, &config)?,
-        Command::Monitor(args) => monitor::run(&config, args)?,
+        Command::Daemon => daemon::run(&paths, &load_config()?)?,
+        Command::Monitor(args) => monitor::run(&load_config()?, args)?,
         Command::Doctor => {
-            if !doctor::run(&paths, &config) {
+            if !doctor::run(&paths, load_config()) {
                 return Ok(std::process::ExitCode::FAILURE);
             }
         }
         Command::Stats(args) => stats::print_table(&paths, args)?,
-        Command::Export(args) => stats::export(&paths, &config, args)?,
+        Command::Export(args) => stats::export(&paths, &load_config()?, args)?,
         Command::Service(command) => match command {
             ServiceCommand::Install => service::install()?,
             ServiceCommand::Uninstall => service::uninstall()?,
@@ -65,11 +66,11 @@ fn dispatch(cli: &Cli) -> Result<std::process::ExitCode> {
         },
         Command::Config(command) => match command {
             ConfigCommand::Path => println!("{}", paths.config_file.display()),
-            ConfigCommand::Init => {
-                config.save(&paths.config_file)?;
+            ConfigCommand::Init { force } => {
+                Config::write_defaults(&paths.config_file, *force)?;
                 println!("Wrote {}", paths.config_file.display());
             }
-            ConfigCommand::Show => print!("{}", toml::to_string_pretty(&config)?),
+            ConfigCommand::Show => print!("{}", toml::to_string_pretty(&load_config()?)?),
         },
     }
     Ok(std::process::ExitCode::SUCCESS)

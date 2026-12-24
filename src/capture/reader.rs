@@ -8,14 +8,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use evdev::{Device, EventSummary};
 
-use super::{DeviceInfo, KeyAction, RawKeyEvent};
+use super::{CaptureEvent, DeviceInfo, KeyAction, RawKeyEvent};
 
 /// Stop flags of the running reader threads, keyed by device id.
 type Running = Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>>;
 
 /// Keeps one reader thread per wanted device.
 pub struct ReaderSet {
-    sink: Sender<RawKeyEvent>,
+    sink: Sender<CaptureEvent>,
     running: Running,
 }
 
@@ -28,7 +28,7 @@ enum Exit {
 }
 
 impl ReaderSet {
-    pub fn new(sink: Sender<RawKeyEvent>) -> Self {
+    pub fn new(sink: Sender<CaptureEvent>) -> Self {
         Self {
             sink,
             running: Running::default(),
@@ -49,6 +49,9 @@ impl ReaderSet {
         for (id, stop) in running.iter() {
             let wanted = devices.iter().any(|d| d.id == *id && d.wanted());
             stop.store(!wanted, Ordering::Relaxed);
+            if !wanted {
+                announce_detached(&self.sink, *id);
+            }
         }
         for device in devices.iter().filter(|d| d.wanted()) {
             if let Entry::Vacant(slot) = running.entry(device.id)
@@ -72,7 +75,13 @@ impl ReaderSet {
         let spawned = std::thread::Builder::new()
             .name(format!("typetrace-kbd-{}", device.id))
             .spawn(move || {
-                while !deregister(&running, &info, &flag, &read_device(&info, &sink, &flag)) {}
+                while !deregister(
+                    &running,
+                    &info,
+                    &flag,
+                    &read_device(&info, &sink, &flag),
+                    &sink,
+                ) {}
                 eprintln!("stopped reading {}", info.name);
             });
 
@@ -93,13 +102,24 @@ impl ReaderSet {
 ///
 /// Checked under the lock: a sync may have re-wanted the device between the
 /// reader noticing its stop flag and getting here.
-fn deregister(running: &Running, info: &DeviceInfo, stop: &AtomicBool, exit: &Exit) -> bool {
+fn deregister(
+    running: &Running,
+    info: &DeviceInfo,
+    stop: &AtomicBool,
+    exit: &Exit,
+    sink: &Sender<CaptureEvent>,
+) -> bool {
     let mut running = lock(running);
     if matches!(exit, Exit::Stopped) && !stop.load(Ordering::Relaxed) {
         return false;
     }
+    announce_detached(sink, info.id);
     running.remove(&info.id);
     true
+}
+
+fn announce_detached(sink: &Sender<CaptureEvent>, device_id: u64) {
+    let _ = sink.send(CaptureEvent::Detached { device_id });
 }
 
 fn lock(running: &Running) -> MutexGuard<'_, HashMap<u64, Arc<AtomicBool>>> {
@@ -109,7 +129,7 @@ fn lock(running: &Running) -> MutexGuard<'_, HashMap<u64, Arc<AtomicBool>>> {
 }
 
 /// Reads one device until it disappears, the channel closes, or `stop` is set.
-fn read_device(info: &DeviceInfo, sink: &Sender<RawKeyEvent>, stop: &AtomicBool) -> Exit {
+fn read_device(info: &DeviceInfo, sink: &Sender<CaptureEvent>, stop: &AtomicBool) -> Exit {
     let mut device = match Device::open(&info.node) {
         Ok(device) => device,
         Err(err) => {
@@ -143,7 +163,7 @@ fn read_device(info: &DeviceInfo, sink: &Sender<RawKeyEvent>, stop: &AtomicBool)
                 action,
                 pressed_at: event.timestamp(),
             };
-            if sink.send(raw).is_err() {
+            if sink.send(CaptureEvent::Key(raw)).is_err() {
                 return Exit::Ended;
             }
         }

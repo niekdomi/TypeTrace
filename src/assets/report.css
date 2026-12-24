@@ -124,6 +124,10 @@
     margin-top: 0.25rem;
   }
 
+  .subtitle::first-letter {
+    text-transform: uppercase;
+  }
+
   .card {
     background: var(--surface);
     border: 1px solid var(--ring);
@@ -298,8 +302,11 @@
     font-size: 0.875rem;
   }
 
-  .table thead th {
+  .table th {
     text-align: start;
+  }
+
+  .table thead th {
     font-weight: 600;
     font-size: 0.6875rem;
     letter-spacing: 0.07em;
@@ -321,7 +328,7 @@
     color: var(--ink);
   }
 
-  .table__number {
+  .table .table__number {
     text-align: end;
     font-variant-numeric: tabular-nums;
   }

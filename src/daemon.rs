@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 
 use crate::aggregate::Aggregator;
-use crate::capture;
+use crate::capture::{self, CaptureEvent};
 use crate::config::Config;
 use crate::keymap::Interpreter;
 use crate::paths::Paths;
@@ -47,7 +47,8 @@ pub fn run(paths: &Paths, config: &Config) -> Result<()> {
 
     while !shutdown_requested.load(Ordering::Relaxed) {
         match event_receiver.recv_timeout(SHUTDOWN_CHECK_INTERVAL) {
-            Ok(event) => {
+            Ok(CaptureEvent::Detached { device_id }) => interpreter.release_device(device_id),
+            Ok(CaptureEvent::Key(event)) => {
                 if let Some(chord) = interpreter.feed(&event)
                     && config.privacy.allows(chord.modifiers)
                 {

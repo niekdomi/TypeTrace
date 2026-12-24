@@ -21,6 +21,14 @@ pub fn install() -> Result<()> {
     std::fs::create_dir_all(&dir)?;
     let path = dir.join("typetrace.service");
 
+    let environment = match std::env::var_os("TYPETRACE_HOME") {
+        Some(home) => {
+            let home = std::path::absolute(home)?;
+            let assignment = format!("TYPETRACE_HOME={}", home.display());
+            format!("Environment={}\n", quote_for_unit(&assignment))
+        }
+        None => String::new(),
+    };
     let unit = format!(
         "[Unit]\n\
          Description=typetrace keyboard shortcut tracker\n\
@@ -28,13 +36,13 @@ pub fn install() -> Result<()> {
          \n\
          [Service]\n\
          Type=simple\n\
-         ExecStart={} daemon\n\
+         {environment}ExecStart={} daemon\n\
          Restart=on-failure\n\
          RestartSec=5\n\
          \n\
          [Install]\n\
          WantedBy=default.target\n",
-        exe.display()
+        quote_for_unit(&exe.display().to_string())
     );
 
     std::fs::write(&path, unit).with_context(|| format!("writing {}", path.display()))?;
@@ -67,8 +75,37 @@ pub fn status(paths: &Paths) {
     }
 }
 
+/// Quotes a value so systemd reads it as one literal word.
+///
+/// # Arguments
+/// * `value` - Text without line breaks.
+///
+/// # Returns
+/// The quoted value, with quotes, backslashes and specifiers escaped.
+fn quote_for_unit(value: &str) -> String {
+    let escaped = value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%");
+    format!("\"{escaped}\"")
+}
+
 /// Locates the systemd user unit directory.
 fn unit_dir() -> Result<PathBuf> {
     let dirs = directories::BaseDirs::new().context("no home directory available")?;
     Ok(dirs.config_dir().join("systemd/user"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unit_values_are_quoted_and_escaped() {
+        assert_eq!(
+            quote_for_unit("/opt/my tools/100%"),
+            r#""/opt/my tools/100%%""#
+        );
+        assert_eq!(quote_for_unit(r#"a"b\c"#), r#""a\"b\\c""#);
+    }
 }

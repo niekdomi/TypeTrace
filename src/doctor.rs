@@ -26,17 +26,27 @@ enum Status {
 ///
 /// # Arguments
 /// * `paths` - Where the daemon keeps its files.
-/// * `config` - The settings the daemon would run with.
+/// * `config` - The settings the daemon would run with, or why they cannot be
+///   used; the remaining checks then assume the defaults.
 ///
 /// # Returns
 /// `false` when a problem prevents keys from being recorded.
-pub fn run(paths: &Paths, config: &Config) -> bool {
+pub fn run(paths: &Paths, config: Result<Config>) -> bool {
+    let (config, config_error) = match config {
+        Ok(config) => (config, None),
+        Err(error) => (Config::default(), Some(error)),
+    };
     let devices = capture::discover(&config.capture.devices);
     let keyboards = check_keyboards(&devices);
     let access_denied = matches!(keyboards, Status::Failure(_));
 
+    let config_status = config_error.map_or_else(
+        || Status::Healthy(paths.config_file.display().to_string()),
+        |error| Status::Failure(format!("{error:#}")),
+    );
     let checks = [
-        ("layout", check_layout(config)),
+        ("config", config_status),
+        ("layout", check_layout(&config)),
         ("daemon", check_daemon(paths)),
         ("keyboards", keyboards),
     ];

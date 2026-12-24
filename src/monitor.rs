@@ -4,7 +4,7 @@ use std::sync::mpsc::channel;
 
 use anyhow::{Context, Result, bail};
 
-use crate::capture::{self, KeyAction, RawKeyEvent};
+use crate::capture::{self, CaptureEvent, KeyAction, RawKeyEvent};
 use crate::cli::MonitorArgs;
 use crate::config::{Config, PrivacyConfig};
 use crate::keymap::{Interpretation, Interpreter};
@@ -53,9 +53,20 @@ pub fn run(config: &Config, arguments: &MonitorArgs) -> Result<()> {
         .context("spawning capture thread")?;
 
     let mut stdout = std::io::stdout();
-    for event in event_receiver {
+    for capture_event in event_receiver {
+        let event = match capture_event {
+            CaptureEvent::Key(event) => event,
+            CaptureEvent::Detached { device_id } => {
+                interpreter.release_device(device_id);
+                continue;
+            }
+        };
         let interpretation = interpreter.interpret(&event);
-        if arguments.chords && interpretation.chord.is_none() {
+        let is_combination = interpretation
+            .chord
+            .as_ref()
+            .is_some_and(|chord| !chord.modifiers.is_empty());
+        if arguments.chords && !is_combination {
             continue;
         }
         let device_name = device_names.get(&event.device_id).map(String::as_str);

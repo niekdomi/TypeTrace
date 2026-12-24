@@ -228,6 +228,18 @@ impl Interpreter {
         newly_held
     }
 
+    pub fn release_device(&mut self, device_id: u64) {
+        let device_keys: Vec<u16> = self
+            .held_keys
+            .iter()
+            .filter(|(holding_device_id, _)| *holding_device_id == device_id)
+            .map(|&(_, key_code)| key_code)
+            .collect();
+        for key_code in device_keys {
+            self.release_key(device_id, key_code);
+        }
+    }
+
     fn release_key(&mut self, device_id: u64, key_code: u16) {
         let was_held = self.held_keys.remove(&(device_id, key_code));
         if was_held && !self.is_held(key_code) {
@@ -443,6 +455,22 @@ mod tests {
             .feed(&on(1, press(KEY_C)))
             .expect("chord emitted");
         assert_eq!(chord.modifiers, Modifiers::empty());
+    }
+
+    #[test]
+    fn detaching_a_keyboard_releases_only_its_own_keys() {
+        let mut interpreter = us_interpreter();
+        interpreter.feed(&RawKeyEvent {
+            device_id: 1,
+            ..press(KEY_LEFTCTRL)
+        });
+        interpreter.feed(&RawKeyEvent {
+            device_id: 2,
+            ..press(KEY_LEFTSHIFT)
+        });
+        interpreter.release_device(1);
+        let chord = interpreter.feed(&press(KEY_C)).expect("chord emitted");
+        assert_eq!(chord.modifiers, Modifiers::SHIFT);
     }
 
     #[test]

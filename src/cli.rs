@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
+use crate::period::Period;
+
 /// Track keyboard shortcut usage in the background.
 #[derive(Debug, Parser)]
 #[command(name = "typetrace", version, about, long_about = None)]
@@ -43,7 +45,7 @@ pub enum Command {
 
 #[derive(Debug, Args, Clone)]
 pub struct MonitorArgs {
-    /// Only show events that produce a chord.
+    /// Only show keys pressed while a modifier is held.
     #[arg(long)]
     pub chords: bool,
 }
@@ -52,7 +54,7 @@ pub struct MonitorArgs {
 pub struct FilterArgs {
     /// Reporting window, as a friendly duration such as `7d` or `12h`.
     #[arg(long, default_value = "7d")]
-    pub since: String,
+    pub since: Period,
 
     /// Combine held modifiers into the key they modify, and show only those.
     #[arg(long)]
@@ -117,8 +119,12 @@ pub enum ConfigCommand {
     /// Print the configuration file location.
     Path,
 
-    /// Write a configuration file containing the current defaults.
-    Init,
+    /// Write a configuration file containing the defaults.
+    Init {
+        /// Replace an existing file.
+        #[arg(long)]
+        force: bool,
+    },
 
     /// Print the effective configuration.
     Show,
@@ -140,7 +146,7 @@ mod tests {
         let Command::Stats(args) = cli.command else {
             panic!("expected stats")
         };
-        assert_eq!(args.filters.since, "7d");
+        assert_eq!(args.filters.since.label, "last 7d");
         assert_eq!(args.limit, 20);
     }
 
@@ -176,7 +182,7 @@ mod tests {
             panic!("expected export")
         };
         assert_eq!(opts.format, ExportFormat::Csv);
-        assert_eq!(opts.filters.since, "30d");
+        assert_eq!(opts.filters.since.label, "last 30d");
         assert_eq!(
             opts.output.as_deref(),
             Some(std::path::Path::new("out.csv"))
