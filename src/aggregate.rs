@@ -93,6 +93,6 @@ mod tests {
         let mut aggregator = Aggregator::default();
         aggregator.record(copy_chord(), at(0));
         assert_eq!(aggregator.drain().len(), 1);
-        assert!(aggregator.drain().is_empty());
+        assert_eq!(aggregator.drain().len(), 0);
     }
 }
