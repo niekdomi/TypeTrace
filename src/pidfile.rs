@@ -1,19 +1,20 @@
-//! Single-instance guard: an exclusive lock on the pid file.
-//!
-//! The kernel drops the lock when the process exits, however it exits, so a
-//! stale file or a reused pid can never block a new daemon.
-
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
-/// Holds the lock for as long as it lives.
 pub struct PidFile(#[expect(dead_code, reason = "held for its lock")] File);
 
 impl PidFile {
-    /// Claims the pid file, failing when another daemon already holds it.
+    /// Claims the pid file, so that only one daemon runs at a time.
+    ///
+    /// # Arguments
+    /// * `path` - Location of the pid file.
+    ///
+    /// # Returns
+    /// A guard that keeps the claim until it is dropped or the process ends, or
+    /// an error when another daemon holds it.
     pub fn acquire(path: &Path) -> Result<Self> {
         let mut file = OpenOptions::new()
             .read(true)
@@ -28,8 +29,8 @@ impl PidFile {
                 Some(pid) => bail!("typetrace daemon is already running with pid {pid}"),
                 None => bail!("typetrace daemon is already running"),
             },
-            Err(TryLockError::Error(err)) => {
-                return Err(err).with_context(|| format!("locking {}", path.display()));
+            Err(TryLockError::Error(error)) => {
+                return Err(error).with_context(|| format!("locking {}", path.display()));
             }
         }
         file.set_len(0)?;
@@ -38,7 +39,13 @@ impl PidFile {
     }
 }
 
-/// Returns the daemon's pid when a running daemon holds the lock on `path`.
+/// Finds the running daemon.
+///
+/// # Arguments
+/// * `path` - Location of the pid file.
+///
+/// # Returns
+/// The daemon's process id, or `None` when no daemon is running.
 pub fn read_running(path: &Path) -> Option<u32> {
     let mut file = File::open(path).ok()?;
     match file.try_lock_shared() {

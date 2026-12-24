@@ -1,176 +1,168 @@
-//! Per-device reader threads feeding a shared event channel.
-
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use evdev::{Device, EventSummary};
 
 use super::{CaptureEvent, DeviceInfo, KeyAction, RawKeyEvent};
 
-/// Stop flags of the running reader threads, keyed by device id.
-type Running = Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>>;
+type StopFlags = HashMap<u64, Arc<AtomicBool>>;
 
-/// Keeps one reader thread per wanted device.
 pub struct ReaderSet {
-    sink: Sender<CaptureEvent>,
-    running: Running,
-}
-
-/// Why a reader stopped reading.
-enum Exit {
-    /// The device vanished or the channel closed.
-    Ended,
-    /// The device was deselected.
-    Stopped,
+    event_sender: Sender<CaptureEvent>,
+    stop_flags: Arc<Mutex<StopFlags>>,
 }
 
 impl ReaderSet {
-    pub fn new(sink: Sender<CaptureEvent>) -> Self {
+    pub fn new(event_sender: Sender<CaptureEvent>) -> Self {
         Self {
-            sink,
-            running: Running::default(),
+            event_sender,
+            stop_flags: Arc::default(),
         }
     }
 
-    /// Returns true while no device is being read.
     pub fn is_empty(&self) -> bool {
-        lock(&self.running).is_empty()
+        lock(&self.stop_flags).is_empty()
     }
 
-    /// Attaches readers to wanted devices and stops readers of everything else.
+    /// Starts and stops reader threads to match the connected keyboards.
     ///
-    /// Stopping matters for `devices = "auto"`: when a remapper's virtual
-    /// keyboard appears, the physical one must stop being counted.
+    /// # Arguments
+    /// * `devices` - Every keyboard currently present. Those that are wanted are
+    ///   read; readers of all others are told to stop.
     pub fn sync(&self, devices: &[DeviceInfo]) {
-        let mut running = lock(&self.running);
-        for (id, stop) in running.iter() {
-            let wanted = devices.iter().any(|d| d.id == *id && d.wanted());
-            stop.store(!wanted, Ordering::Relaxed);
+        let mut stop_flags = lock(&self.stop_flags);
+        for (&device_id, stop_flag) in stop_flags.iter() {
+            let wanted = devices
+                .iter()
+                .any(|device| device.id == device_id && device.wanted());
+            stop_flag.store(!wanted, Ordering::Relaxed);
             if !wanted {
-                announce_detached(&self.sink, *id);
+                let _ = self.event_sender.send(CaptureEvent::Detached { device_id });
             }
         }
-        for device in devices.iter().filter(|d| d.wanted()) {
-            if let Entry::Vacant(slot) = running.entry(device.id)
-                && let Some(stop) = self.spawn(device)
-            {
-                slot.insert(stop);
-            }
-        }
-    }
-
-    /// Starts a reader thread for `device`, returning its stop flag.
-    fn spawn(&self, device: &DeviceInfo) -> Option<Arc<AtomicBool>> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let (info, sink, running, flag) = (
-            device.clone(),
-            self.sink.clone(),
-            Arc::clone(&self.running),
-            Arc::clone(&stop),
-        );
-
-        let spawned = std::thread::Builder::new()
-            .name(format!("typetrace-kbd-{}", device.id))
-            .spawn(move || {
-                while !deregister(
-                    &running,
-                    &info,
-                    &flag,
-                    &read_device(&info, &sink, &flag),
-                    &sink,
-                ) {}
-                eprintln!("stopped reading {}", info.name);
-            });
-
-        match spawned {
-            Ok(_) => {
-                eprintln!("reading {} at {}", device.name, device.node.display());
-                Some(stop)
-            }
-            Err(err) => {
-                eprintln!("error: starting a reader for {}: {err}", device.name);
-                None
+        for device in devices.iter().filter(|device| device.wanted()) {
+            if let Entry::Vacant(entry) = stop_flags.entry(device.id) {
+                let reader = Reader {
+                    device: device.clone(),
+                    event_sender: self.event_sender.clone(),
+                    stop_flag: Arc::default(),
+                    stop_flags: Arc::clone(&self.stop_flags),
+                };
+                let stop_flag = Arc::clone(&reader.stop_flag);
+                match std::thread::Builder::new().spawn(move || reader.run()) {
+                    Ok(_) => {
+                        eprintln!("reading {} at {}", device.name, device.node.display());
+                        entry.insert(stop_flag);
+                    }
+                    Err(error) => {
+                        eprintln!("error: starting a reader for {}: {error}", device.name);
+                    }
+                }
             }
         }
     }
 }
 
-/// Removes a finished reader from the set, returning false to keep reading.
-///
-/// Checked under the lock: a sync may have re-wanted the device between the
-/// reader noticing its stop flag and getting here.
-fn deregister(
-    running: &Running,
-    info: &DeviceInfo,
-    stop: &AtomicBool,
-    exit: &Exit,
-    sink: &Sender<CaptureEvent>,
-) -> bool {
-    let mut running = lock(running);
-    if matches!(exit, Exit::Stopped) && !stop.load(Ordering::Relaxed) {
-        return false;
-    }
-    announce_detached(sink, info.id);
-    running.remove(&info.id);
-    true
+enum ExitReason {
+    Ended,
+    StopRequested,
 }
 
-fn announce_detached(sink: &Sender<CaptureEvent>, device_id: u64) {
-    let _ = sink.send(CaptureEvent::Detached { device_id });
+struct Reader {
+    device: DeviceInfo,
+    event_sender: Sender<CaptureEvent>,
+    stop_flag: Arc<AtomicBool>,
+    stop_flags: Arc<Mutex<StopFlags>>,
 }
 
-fn lock(running: &Running) -> MutexGuard<'_, HashMap<u64, Arc<AtomicBool>>> {
-    running
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Reads one device until it disappears, the channel closes, or `stop` is set.
-fn read_device(info: &DeviceInfo, sink: &Sender<CaptureEvent>, stop: &AtomicBool) -> Exit {
-    let mut device = match Device::open(&info.node) {
-        Ok(device) => device,
-        Err(err) => {
-            eprintln!("error: opening {}: {err}", info.name);
-            return Exit::Ended;
+impl Reader {
+    fn run(&self) {
+        loop {
+            let exit_reason = self.read_events();
+            if self.unregister(&exit_reason) {
+                eprintln!("stopped reading {}", self.device.name);
+                return;
+            }
         }
-    };
+    }
 
-    loop {
-        let events = match device.fetch_events() {
-            Ok(events) => events,
-            Err(err) => {
-                eprintln!("lost {}: {err}", info.name);
-                return Exit::Ended;
+    /// Forwards key events until the keyboard is lost or no longer wanted.
+    ///
+    /// # Returns
+    /// Why reading ended.
+    fn read_events(&self) -> ExitReason {
+        let mut keyboard = match Device::open(&self.device.node) {
+            Ok(keyboard) => keyboard,
+            Err(error) => {
+                eprintln!("error: opening {}: {error}", self.device.name);
+                return ExitReason::Ended;
             }
         };
-        if stop.load(Ordering::Relaxed) {
-            return Exit::Stopped;
-        }
 
-        for event in events {
-            let EventSummary::Key(_, code, value) = event.destructure() else {
-                continue;
+        loop {
+            let input_events = match keyboard.fetch_events() {
+                Ok(input_events) => input_events,
+                Err(error) => {
+                    eprintln!("lost {}: {error}", self.device.name);
+                    return ExitReason::Ended;
+                }
             };
-            let Some(action) = action_from_value(value) else {
-                continue;
-            };
-            let raw = RawKeyEvent {
-                device_id: info.id,
-                key_code: code.0,
-                action,
-                pressed_at: event.timestamp(),
-            };
-            if sink.send(CaptureEvent::Key(raw)).is_err() {
-                return Exit::Ended;
+            if self.stop_flag.load(Ordering::Relaxed) {
+                return ExitReason::StopRequested;
+            }
+
+            for input_event in input_events {
+                let EventSummary::Key(_, key_code, value) = input_event.destructure() else {
+                    continue;
+                };
+                let Some(action) = action_from_value(value) else {
+                    continue;
+                };
+                let key_event = RawKeyEvent {
+                    device_id: self.device.id,
+                    key_code: key_code.0,
+                    action,
+                    pressed_at: input_event.timestamp(),
+                };
+                if self
+                    .event_sender
+                    .send(CaptureEvent::Key(key_event))
+                    .is_err()
+                {
+                    return ExitReason::Ended;
+                }
             }
         }
     }
+
+    /// Removes this reader from the set unless it is wanted again.
+    ///
+    /// # Arguments
+    /// * `exit_reason` - Why reading ended.
+    ///
+    /// # Returns
+    /// `false` when a requested stop was withdrawn and reading must go on.
+    fn unregister(&self, exit_reason: &ExitReason) -> bool {
+        let mut stop_flags = lock(&self.stop_flags);
+        let stop_withdrawn = !self.stop_flag.load(Ordering::Relaxed);
+        if matches!(exit_reason, ExitReason::StopRequested) && stop_withdrawn {
+            return false;
+        }
+        let _ = self.event_sender.send(CaptureEvent::Detached {
+            device_id: self.device.id,
+        });
+        stop_flags.remove(&self.device.id);
+        true
+    }
 }
 
-/// Maps an evdev key value onto a key transition.
+fn lock(stop_flags: &Mutex<StopFlags>) -> MutexGuard<'_, StopFlags> {
+    stop_flags.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 const fn action_from_value(value: i32) -> Option<KeyAction> {
     match value {
         0 => Some(KeyAction::Release),

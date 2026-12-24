@@ -24,7 +24,7 @@ const SHUTDOWN_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 /// # Returns
 /// `Ok` after a requested shutdown, or an error when capturing or writing fails.
 pub fn run(paths: &Paths, config: &Config) -> Result<()> {
-    paths.ensure_data_dir()?;
+    paths.create_data_directory()?;
     let _pid_file = PidFile::acquire(&paths.pid_file)?;
     Store::open(&paths.database)?;
 
@@ -81,7 +81,7 @@ fn flush(paths: &Paths, aggregator: &mut Aggregator, layout_name: &str) -> Resul
     if rows.is_empty() {
         return Ok(());
     }
-    paths.ensure_data_dir()?;
+    paths.create_data_directory()?;
     Store::open(&paths.database)?.write_rollup(&rows, layout_name, now_seconds())
 }
 
