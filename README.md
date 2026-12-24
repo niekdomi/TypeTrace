@@ -60,13 +60,13 @@ it prints everything you type to the terminal.
 
 ```toml
 [capture]
-devices = "auto"         # "auto", "all" or { named = ["logitech"] }
+devices = "auto" # "auto", "all" or { named = ["logitech"] }
 # layout = "ch"          # detected when not set
 # variant = "de_nodeadkeys"
 # options = "ctrl:nocaps"
 
 [privacy]
-min_modifiers = 0        # modifiers a key press needs to be recorded
+min_modifiers = 0 # modifiers a key press needs to be recorded
 
 [storage]
 flush_interval_secs = 60 # longest time counts stay in memory only
